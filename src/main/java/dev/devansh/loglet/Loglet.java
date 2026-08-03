@@ -86,7 +86,7 @@ public final class Loglet {
         Broker broker = new Broker(data, port, config);
         long start = System.currentTimeMillis();
         broker.start();
-        System.out.printf("loglet listening on :%d — data=%s fsync=%s (recovered in %dms)%n",
+        System.out.printf("loglet listening on :%d - data=%s fsync=%s (recovered in %dms)%n",
                 broker.port(), data.getAbsolutePath(), config.fsync,
                 System.currentTimeMillis() - start);
 
@@ -185,7 +185,7 @@ public final class Loglet {
     }
 
     private static void usage() {
-        System.out.println("loglet — a durable log-structured message broker");
+        System.out.println("loglet - a durable log-structured message broker");
         System.out.println();
         System.out.println("  loglet server  [--port 9092] [--data ./data] [--fsync never|batch|always]");
         System.out.println("                 [--segment-mb 128] [--flush-every 10000]");

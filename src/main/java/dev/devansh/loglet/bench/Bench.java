@@ -53,7 +53,7 @@ public final class Bench {
             admin.ensureTopic(config.topic, config.partitions);
         }
 
-        System.out.printf("loglet bench — %,d records x %dB, batch %d, %d producer(s), ack=%s%n",
+        System.out.printf("loglet bench - %,d records x %dB, batch %d, %d producer(s), ack=%s%n",
                 config.records, config.valueBytes, config.batchSize, config.producers,
                 config.ackMode == Protocol.ACK_FSYNCED ? "fsynced" : "written");
 
@@ -209,14 +209,14 @@ public final class Bench {
         return bytes;
     }
 
-    static void printUsage() {
+    public static void printUsage() {
         System.out.println("usage: loglet bench [--host H] [--port P] [--topic T] [--partitions N]");
         System.out.println("                    [--records N] [--size BYTES] [--batch N]");
         System.out.println("                    [--producers N] [--ack written|fsynced] [--no-consume]");
     }
 
     /** Parse bench flags; returns null if the arguments are unusable. */
-    static Config parse(String[] args, int from) {
+    public static Config parse(String[] args, int from) {
         Config config = new Config();
         try {
             for (int i = from; i < args.length; i++) {

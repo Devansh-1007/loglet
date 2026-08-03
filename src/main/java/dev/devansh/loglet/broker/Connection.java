@@ -76,7 +76,7 @@ final class Connection {
                 int frameStart = readBuffer.position();
                 int length = readBuffer.getInt();
                 if (length <= 0 || length > Protocol.MAX_FRAME_BYTES) {
-                    throw new IOException("bogus frame length " + length + " — closing connection");
+                    throw new IOException("bogus frame length " + length + " - closing connection");
                 }
                 if (readBuffer.remaining() < length) {
                     readBuffer.position(frameStart);

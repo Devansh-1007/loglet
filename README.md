@@ -117,20 +117,44 @@ measure the storage and protocol path.
 
 ### Results
 
-<!-- Replace with the output of `loglet bench` on your machine, and say which machine. -->
+_Windows, JDK 17.0.18, 128-byte payloads, one producer, client and broker on the
+same machine over loopback._
 
-_Measured on: (hardware, OS, JDK) — run the commands above to fill this in._
+**Produce** — latency is per request, so a batch of 500 and a batch of 1 are not
+the same unit; that is the point.
 
-| Batch | Payload | fsync | Records/sec | MB/sec | p50 | p99 | p99.9 |
-|------:|--------:|-------|------------:|-------:|----:|----:|------:|
-| 1     | 128 B   | batch |             |        |     |     |       |
-| 100   | 128 B   | batch |             |        |     |     |       |
-| 500   | 128 B   | batch |             |        |     |     |       |
-| 500   | 128 B   | always|             |        |     |     |       |
-| 500   | 1 KiB   | batch |             |        |     |     |       |
+| Batch | Ack | Records/sec | MB/sec | p50 | p99 | p99.9 |
+|------:|-----|------------:|-------:|------:|------:|------:|
+| 1   | written | 8,455 | 1.0 | 0.087 ms | 0.366 ms | 0.756 ms |
+| 100 | written | 339,987 | 41.5 | 0.197 ms | 2.807 ms | 6.955 ms |
+| 500 | written | **719,726** | **87.9** | 0.454 ms | 4.483 ms | 7.511 ms |
+| 500 | fsynced | 226,073 | 27.6 | 2.097 ms | 3.454 ms | 3.797 ms |
 
-The interesting comparisons are batch 1 vs batch 500 (syscall and network
-amortisation) and `batch` vs `always` (what an fsync actually costs on your disk).
+**Consume** — 1 MiB fetches served by `transferTo`, so the records never enter
+the JVM heap on the broker side.
+
+| Source | Records/sec | MB/sec | p50 | p99 |
+|---|------------:|-------:|------:|------:|
+| 100k records | 422,948 | 51.6 | 10.775 ms | 31.621 ms |
+| 1M records | **1,013,892** | **123.8** | 6.066 ms | 16.593 ms |
+
+Three things worth reading off this table:
+
+**Batching is worth 85×.** Batch 1 to batch 500 takes produce from 8.5k to 720k
+records/sec on identical hardware moving identical bytes. Per-request latency
+barely moves (0.087 ms → 0.454 ms for 500× the payload), because the cost is the
+round trip and the syscall, not the data. This is the single most important thing
+to understand about a log-structured broker, and it is why the client API takes a
+list rather than a record.
+
+**An fsync per request costs 3.2×**, and buys power-loss durability. Note that
+tail latency actually *improves* (p99.9 7.5 ms → 3.8 ms): forcing every request
+keeps the page cache shallow, so no single request inherits a large writeback.
+Slower, but more predictable — a real trade rather than a free lunch.
+
+**Reads outrun writes by ~1.4×** (1.01M vs 720k records/sec) despite the fetch
+path also doing checksum-free decoding on the client. The broker side of a fetch
+is a byte-range lookup and a `transferTo`; there is nothing else to pay for.
 
 ## Protocol
 
