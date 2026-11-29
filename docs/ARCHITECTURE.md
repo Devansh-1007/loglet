@@ -174,7 +174,12 @@ tasks cancelled for housekeeping).
 
 ## 5. A fetch, end to end
 
-1. **Resolve.** `PartitionLog.read(offset, maxBytes)`: floor lookup for the segment,
+1. **Resolve.** `PartitionLog.read(offset, maxBytes)`. An offset below the log start
+   or *above* the log end is `ERR_OFFSET_OUT_OF_RANGE`, and the error carries both
+   bounds so the client can reset. Treating "above the end" as caught up would be
+   wrong after a crash loses unflushed data: the consumer's offset would then point
+   past the new end, and new records would reuse offsets below it unseen. Then:
+   floor lookup for the segment,
    index lookup for the position, then a byte range `[position, position + n)`
    within that one segment. If `maxBytes` would cut the first record, the range is
    widened to include it, so a consumer with a tiny buffer still advances. If the
@@ -206,6 +211,22 @@ than the policy gives with `ack=fsynced`.
 | `never` | only on segment roll and shutdown | nothing on process crash; unflushed data on power loss |
 | `batch` (default) | 10,000 records or 1 s since the oldest unflushed append | at most that window on power loss |
 | `always` | before every ack | nothing that was acknowledged |
+
+**What consumers may see.** Under `never` and `batch`, a fetch serves everything
+written. Under `always` it stops at the durable offset. Otherwise a consumer could
+read a record before its fsync, a power cut could erase it, and recovery would
+reassign its offset to a different record. The consumer would then have processed
+something that, as far as the log is concerned, never existed. This is the
+single-node version of Kafka's high watermark, which is the replicated offset rather
+than the written one. It costs one group-commit round of visibility latency (about
+1.5 ms p50 on the README's machine), because the flusher's wakeup releases parked
+fetches as soon as their data is durable.
+
+**New files need their directory synced.** Forcing a file's data does not, by POSIX,
+make its directory entry durable. A freshly rolled segment could otherwise vanish in
+a power cut, taking offsets the checkpoint had already called durable with it. The
+flush after a roll therefore also fsyncs the partition directory. Creating a
+partition fsyncs the data directory. Kafka does the same.
 
 **Why the flusher exists.** In 0.1 the event loop called `force()` itself, so one
 producer asking for durability stalled every other connection for the length of an
@@ -276,7 +297,9 @@ everything is verified — the cost every start paid in 0.1.
 **If damage is found below the recovery point** — bit rot, or a file edited by hand
 — that segment is truncated and later segments are kept. The log has a gap, and a
 fetch inside it is served from the next segment that exists; records carry their
-own offsets, so the consumer sees the jump. Kafka deletes everything after the
+own offsets, so the consumer sees the jump. Empty segments in the gap (what a power cut
+can leave of a file) are skipped too, and do not hold up retention. Kafka deletes
+everything after the
 corruption, which is right for a replica that can refetch from a leader. A single
 node has no leader to ask.
 
@@ -325,6 +348,11 @@ for new bytes to arrive.
 socket, because a writable socket is almost always writable and leaving it registered
 turns the loop into a busy spin. `OP_READ` is registered only while the outbox has
 room.
+
+**Held-back frames.** When the outbox drains, the connection keeps dispatching for as
+long as a whole frame is still buffered. Nothing else would wake it: the client sent
+those bytes long ago and is now waiting for answers. A client that half-closes after
+sending gets every answer before the broker closes its side.
 
 **Isolation.** Anything a client sends that the broker cannot handle costs that
 client its connection: a bogus frame length, a frame too short to answer, any
