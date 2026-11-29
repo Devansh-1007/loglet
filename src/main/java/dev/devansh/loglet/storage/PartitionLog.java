@@ -156,15 +156,21 @@ public final class PartitionLog implements AutoCloseable {
             return nextOffset;
         }
 
-        int bytes = 0;
+        // Validate the whole batch before touching the file: a batch is either
+        // appended entirely or not at all.
+        long bytes = 0;
         for (KeyValue kv : records) {
+            Records.checkWritable(kv.key, kv.value);
             bytes += Records.sizeOf(kv.key, kv.value);
         }
+        if (bytes > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("batch of " + bytes + " bytes is too large");
+        }
 
-        maybeRoll(bytes);
+        maybeRoll((int) bytes);
 
         long baseOffset = nextOffset;
-        ByteBuffer batch = ByteBuffer.allocate(bytes);
+        ByteBuffer batch = ByteBuffer.allocate((int) bytes);
         long now = System.currentTimeMillis();
         long offset = baseOffset;
         for (KeyValue kv : records) {

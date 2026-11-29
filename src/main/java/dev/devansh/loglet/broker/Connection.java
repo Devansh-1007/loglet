@@ -92,7 +92,13 @@ final class Connection {
                 readBuffer.position(readBuffer.limit());
                 readBuffer.limit(savedLimit);
 
-                enqueue(handler.handle(frame));
+                Response response = handler.handle(frame);
+                if (response == null) {
+                    // Too short to carry a correlation id, so it cannot be answered.
+                    // Dropping it silently would leave the client waiting forever.
+                    throw new IOException("frame too short to answer - closing connection");
+                }
+                enqueue(response);
             }
         } finally {
             readBuffer.compact();

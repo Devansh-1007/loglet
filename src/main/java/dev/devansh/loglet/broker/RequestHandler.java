@@ -8,6 +8,7 @@ import java.util.List;
 
 import dev.devansh.loglet.protocol.Protocol;
 import dev.devansh.loglet.storage.PartitionLog;
+import dev.devansh.loglet.storage.Records;
 
 /**
  * Turns a decoded request frame into a response.
@@ -57,6 +58,8 @@ final class RequestHandler {
                 default:
                     return Response.error(correlationId, Protocol.ERR_UNSUPPORTED_API);
             }
+        } catch (Records.RecordTooLargeException e) {
+            return Response.error(correlationId, Protocol.ERR_RECORD_TOO_LARGE);
         } catch (BufferUnderflowException | IllegalArgumentException e) {
             return Response.error(correlationId, Protocol.ERR_INVALID_REQUEST);
         } catch (PartitionLog.OffsetOutOfRangeException e) {
@@ -64,6 +67,11 @@ final class RequestHandler {
         } catch (IOException e) {
             System.err.println("loglet: storage failure: " + e);
             return Response.error(correlationId, Protocol.ERR_STORAGE);
+        } catch (RuntimeException e) {
+            // A bug in one request handler must cost that request, not the broker:
+            // an exception escaping here would unwind the event loop thread.
+            System.err.println("loglet: internal error handling api " + apiKey + ": " + e);
+            return Response.error(correlationId, Protocol.ERR_INTERNAL);
         }
     }
 
@@ -86,26 +94,31 @@ final class RequestHandler {
         int partition = body.getInt();
         byte ackMode = body.get();
         int count = body.getInt();
-        if (count < 0 || count > 1_000_000) {
+        // Every length below comes from the network, so each is checked against the
+        // bytes actually present before it is used to size an allocation. A record
+        // costs at least 8 bytes on the wire (two length fields), which bounds count.
+        if (count < 0 || count > body.remaining() / 8) {
             return Response.error(correlationId, Protocol.ERR_INVALID_REQUEST);
         }
 
         PartitionLog log = resolve(topic, partition);
         if (log == null) {
-            return Response.error(correlationId,
-                    topics.exists(topic) ? Protocol.ERR_UNKNOWN_PARTITION : Protocol.ERR_UNKNOWN_TOPIC);
+            return unknown(correlationId, topic);
         }
 
         List<PartitionLog.KeyValue> records = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
             int keyLength = body.getInt();
+            if (keyLength < -1 || keyLength > body.remaining()) {
+                return Response.error(correlationId, Protocol.ERR_INVALID_REQUEST);
+            }
             byte[] key = null;
             if (keyLength >= 0) {
                 key = new byte[keyLength];
                 body.get(key);
             }
             int valueLength = body.getInt();
-            if (valueLength < 0) {
+            if (valueLength < 0 || valueLength > body.remaining()) {
                 return Response.error(correlationId, Protocol.ERR_INVALID_REQUEST);
             }
             byte[] value = new byte[valueLength];
@@ -133,8 +146,7 @@ final class RequestHandler {
 
         PartitionLog log = resolve(topic, partition);
         if (log == null) {
-            return Response.error(correlationId,
-                    topics.exists(topic) ? Protocol.ERR_UNKNOWN_PARTITION : Protocol.ERR_UNKNOWN_TOPIC);
+            return unknown(correlationId, topic);
         }
         if (offset < 0 || maxBytes <= 0) {
             return Response.error(correlationId, Protocol.ERR_INVALID_REQUEST);
@@ -149,9 +161,11 @@ final class RequestHandler {
         String topic = Protocol.getString(body);
         int partition = body.getInt();
         long offset = body.getLong();
+        if (group == null || group.isEmpty() || offset < 0) {
+            return Response.error(correlationId, Protocol.ERR_INVALID_REQUEST);
+        }
         if (resolve(topic, partition) == null) {
-            return Response.error(correlationId,
-                    topics.exists(topic) ? Protocol.ERR_UNKNOWN_PARTITION : Protocol.ERR_UNKNOWN_TOPIC);
+            return unknown(correlationId, topic);
         }
         offsets.commit(group, topic, partition, offset);
         return Response.of(correlationId, Protocol.ERR_NONE, null);
@@ -161,6 +175,9 @@ final class RequestHandler {
         String group = Protocol.getString(body);
         String topic = Protocol.getString(body);
         int partition = body.getInt();
+        if (group == null || topic == null) {
+            return Response.error(correlationId, Protocol.ERR_INVALID_REQUEST);
+        }
         ByteBuffer out = ByteBuffer.allocate(8);
         out.putLong(offsets.fetch(group, topic, partition)).flip();
         return Response.of(correlationId, Protocol.ERR_NONE, out);
@@ -188,6 +205,11 @@ final class RequestHandler {
     }
 
     private PartitionLog resolve(String topic, int partition) {
-        return topic == null ? null : topics.log(topic, partition);
+        return topics.log(topic, partition);
+    }
+
+    private Response unknown(int correlationId, String topic) {
+        return Response.error(correlationId,
+                topics.exists(topic) ? Protocol.ERR_UNKNOWN_PARTITION : Protocol.ERR_UNKNOWN_TOPIC);
     }
 }

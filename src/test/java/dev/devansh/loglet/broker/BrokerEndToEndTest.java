@@ -4,7 +4,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.DataInputStream;
 import java.io.File;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.Socket;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -212,6 +217,59 @@ class BrokerEndToEndTest {
                 LogletClient.FetchResult result = client.fetch("chatty", 0, 0, 1 << 20);
                 assertEquals(200, result.records.size());
                 assertEquals("m199", text(result.records.get(199)));
+            }
+        }
+    }
+
+    /** Send raw bytes on a fresh socket, bypassing every check the real client makes. */
+    private static Socket raw(int port, byte[] bytes) throws IOException {
+        Socket socket = new Socket("127.0.0.1", port);
+        socket.setSoTimeout(5000);
+        OutputStream out = socket.getOutputStream();
+        out.write(bytes);
+        out.flush();
+        return socket;
+    }
+
+    @Test
+    @DisplayName("a produce with a null topic is answered with an error and the broker keeps serving")
+    void nullTopicDoesNotKillTheBroker(@TempDir File dir) throws Exception {
+        try (Broker broker = new Broker(dir, 0, new LogConfig())) {
+            broker.start();
+            ByteBuffer frame = ByteBuffer.allocate(4 + 2 + 4 + 2 + 4 + 1 + 4);
+            frame.putInt(frame.capacity() - 4).putShort(Protocol.API_PRODUCE).putInt(7);
+            frame.putShort((short) -1).putInt(0).put(Protocol.ACK_WRITTEN).putInt(0);
+            try (Socket socket = raw(broker.port(), frame.array())) {
+                DataInputStream in = new DataInputStream(socket.getInputStream());
+                assertEquals(6, in.readInt());
+                assertEquals(7, in.readInt());
+                assertEquals(Protocol.ERR_UNKNOWN_TOPIC, in.readShort());
+            }
+            try (LogletClient client = new LogletClient("127.0.0.1", broker.port())) {
+                client.createTopic("alive", 1);
+                assertEquals(0L, client.produceOne("alive", 0, null, LogletClient.utf8("yes")));
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("garbage on one connection closes that connection only")
+    void garbageClosesOnlyItsConnection(@TempDir File dir) throws Exception {
+        try (Broker broker = new Broker(dir, 0, new LogConfig())) {
+            broker.start();
+            try (LogletClient bystander = new LogletClient("127.0.0.1", broker.port())) {
+                bystander.createTopic("calm", 1);
+                byte[][] attacks = {
+                    {0, 0, 0, 3, 0, 2, 0},                  // too short to carry a correlation id
+                    {(byte) 0x7f, (byte) 0xff, (byte) 0xff, (byte) 0xff},  // absurd frame length
+                    {(byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff},  // negative frame length
+                };
+                for (byte[] attack : attacks) {
+                    try (Socket socket = raw(broker.port(), attack)) {
+                        assertEquals(-1, socket.getInputStream().read(), "the broker hangs up");
+                    }
+                }
+                assertEquals(0L, bystander.produceOne("calm", 0, null, LogletClient.utf8("unbothered")));
             }
         }
     }

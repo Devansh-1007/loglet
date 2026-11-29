@@ -105,21 +105,26 @@ public final class Broker implements AutoCloseable {
                     try {
                         if (key.isAcceptable()) {
                             accept();
-                        } else if (key.isReadable()) {
-                            Connection connection = (Connection) key.attachment();
-                            if (!connection.readAndDispatch(handler)) {
-                                connection.close();
-                            }
-                        } else if (key.isWritable()) {
-                            ((Connection) key.attachment()).writeReady();
+                            continue;
                         }
-                    } catch (IOException e) {
-                        // One bad client must never take the broker down.
-                        Object attachment = key.attachment();
-                        if (attachment instanceof Connection) {
-                            ((Connection) attachment).close();
+                        Connection connection = (Connection) key.attachment();
+                        if (key.isReadable() && !connection.readAndDispatch(handler)) {
+                            connection.close();
+                            continue;
+                        }
+                        if (key.isValid() && key.isWritable()) {
+                            connection.writeReady();
+                        }
+                    } catch (IOException | RuntimeException e) {
+                        // One bad client must never take the broker down: whatever it
+                        // did costs its own connection and nothing else.
+                        // A failed accept (EMFILE, a reset during the handshake) is
+                        // transient; cancelling the listening key would stop the
+                        // broker accepting anyone ever again.
+                        if (key.attachment() instanceof Connection connection) {
+                            connection.close();
                         } else {
-                            key.cancel();
+                            System.err.println("loglet: accept failed: " + e);
                         }
                     }
                 }

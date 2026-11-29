@@ -41,8 +41,13 @@ public final class TopicRegistry implements AutoCloseable {
         loadExisting();
     }
 
+    /**
+     * Names starting with {@code __} are reserved for internal logs. Without the
+     * reservation a client could create {@code __offsets} and open a second
+     * writer on the very files that hold committed offsets.
+     */
     public static boolean isValidTopicName(String name) {
-        return name != null && VALID_TOPIC.matcher(name).matches();
+        return name != null && !name.startsWith("__") && VALID_TOPIC.matcher(name).matches();
     }
 
     /** Rebuild the topic map from whatever directories survived the last shutdown. */
@@ -112,17 +117,17 @@ public final class TopicRegistry implements AutoCloseable {
     }
 
     public boolean exists(String topic) {
-        return topics.containsKey(topic);
+        return topic != null && topics.containsKey(topic);
     }
 
     public int partitionCount(String topic) {
-        PartitionLog[] logs = topics.get(topic);
+        PartitionLog[] logs = topic == null ? null : topics.get(topic);
         return logs == null ? -1 : logs.length;
     }
 
     /** @return the log, or null if the topic or partition is unknown. */
     public PartitionLog log(String topic, int partition) {
-        PartitionLog[] logs = topics.get(topic);
+        PartitionLog[] logs = topic == null ? null : topics.get(topic);
         if (logs == null || partition < 0 || partition >= logs.length) {
             return null;
         }

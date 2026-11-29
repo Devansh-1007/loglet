@@ -158,4 +158,16 @@ class PartitionLogTest {
             assertThrows(PartitionLog.OffsetOutOfRangeException.class, () -> log.read(-1, 1024));
         }
     }
+
+    @Test
+    @DisplayName("a batch with one oversized record is rejected whole and leaves the log untouched")
+    void oversizedBatchIsAtomic(@TempDir File dir) throws IOException {
+        try (PartitionLog log = new PartitionLog(dir, new LogConfig())) {
+            List<PartitionLog.KeyValue> mixed = batch("fine");
+            mixed.add(new PartitionLog.KeyValue(null, new byte[Records.MAX_RECORD_BYTES]));
+            assertThrows(Records.RecordTooLargeException.class, () -> log.append(mixed));
+            assertEquals(0L, log.endOffset());
+            assertEquals(0L, log.append(batch("next")));
+        }
+    }
 }

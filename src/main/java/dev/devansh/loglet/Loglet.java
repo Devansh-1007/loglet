@@ -46,19 +46,41 @@ public final class Loglet {
                 Bench.run(config);
                 break;
             case "topics":
-                topics(args);
-                break;
             case "create":
-                create(args);
-                break;
             case "produce":
-                produce(args);
-                break;
             case "consume":
-                consume(args);
+                client(args);
                 break;
             default:
                 usage();
+        }
+    }
+
+    /**
+     * Client commands share {@code --host} and {@code --port}, which may appear
+     * anywhere; everything else is positional.
+     */
+    private static void client(String[] args) throws Exception {
+        String host = "127.0.0.1";
+        int port = 9092;
+        List<String> positional = new ArrayList<>();
+        for (int i = 0; i < args.length; i++) {
+            if ("--host".equals(args[i]) && i + 1 < args.length) {
+                host = args[++i];
+            } else if ("--port".equals(args[i]) && i + 1 < args.length) {
+                port = Integer.parseInt(args[++i]);
+            } else {
+                positional.add(args[i]);
+            }
+        }
+        String[] rest = positional.toArray(new String[0]);
+        try (LogletClient client = new LogletClient(host, port)) {
+            switch (rest[0]) {
+                case "topics" -> topics(client);
+                case "create" -> create(client, rest);
+                case "produce" -> produce(client, rest);
+                default -> consume(client, rest);
+            }
         }
     }
 
@@ -101,48 +123,35 @@ public final class Loglet {
         }));
     }
 
-    private static int portFlag(String[] args) {
-        for (int i = 0; i < args.length - 1; i++) {
-            if ("--port".equals(args[i])) {
-                return Integer.parseInt(args[i + 1]);
-            }
+    private static void topics(LogletClient client) throws Exception {
+        Map<String, long[]> metadata = client.metadata();
+        if (metadata.isEmpty()) {
+            System.out.println("(no topics)");
+            return;
         }
-        return 9092;
-    }
-
-    private static void topics(String[] args) throws Exception {
-        try (LogletClient client = new LogletClient("127.0.0.1", portFlag(args))) {
-            Map<String, long[]> metadata = client.metadata();
-            if (metadata.isEmpty()) {
-                System.out.println("(no topics)");
-                return;
+        for (Map.Entry<String, long[]> entry : metadata.entrySet()) {
+            long total = 0;
+            StringBuilder detail = new StringBuilder();
+            long[] endOffsets = entry.getValue();
+            for (int p = 0; p < endOffsets.length; p++) {
+                total += endOffsets[p];
+                detail.append(p == 0 ? "" : ", ").append("p").append(p).append("=").append(endOffsets[p]);
             }
-            for (Map.Entry<String, long[]> entry : metadata.entrySet()) {
-                long total = 0;
-                StringBuilder detail = new StringBuilder();
-                long[] endOffsets = entry.getValue();
-                for (int p = 0; p < endOffsets.length; p++) {
-                    total += endOffsets[p];
-                    detail.append(p == 0 ? "" : ", ").append("p").append(p).append("=").append(endOffsets[p]);
-                }
-                System.out.printf("%-24s %d partition(s)  %,d records  [%s]%n",
-                        entry.getKey(), endOffsets.length, total, detail);
-            }
+            System.out.printf("%-24s %d partition(s)  %,d records  [%s]%n",
+                    entry.getKey(), endOffsets.length, total, detail);
         }
     }
 
-    private static void create(String[] args) throws Exception {
+    private static void create(LogletClient client, String[] args) throws Exception {
         if (args.length < 3) {
             System.out.println("usage: loglet create TOPIC PARTITIONS");
             return;
         }
-        try (LogletClient client = new LogletClient("127.0.0.1", 9092)) {
-            int partitions = client.createTopic(args[1], Integer.parseInt(args[2]));
-            System.out.printf("created %s with %d partition(s)%n", args[1], partitions);
-        }
+        int partitions = client.createTopic(args[1], Integer.parseInt(args[2]));
+        System.out.printf("created %s with %d partition(s)%n", args[1], partitions);
     }
 
-    private static void produce(String[] args) throws Exception {
+    private static void produce(LogletClient client, String[] args) throws Exception {
         if (args.length < 4) {
             System.out.println("usage: loglet produce TOPIC PARTITION MESSAGE...");
             return;
@@ -154,13 +163,11 @@ public final class Loglet {
             batch.add(new dev.devansh.loglet.storage.PartitionLog.KeyValue(
                     null, LogletClient.utf8(args[i])));
         }
-        try (LogletClient client = new LogletClient("127.0.0.1", 9092)) {
-            long baseOffset = client.produce(topic, partition, batch, Protocol.ACK_FSYNCED);
-            System.out.printf("appended %d record(s) at offset %d%n", batch.size(), baseOffset);
-        }
+        long baseOffset = client.produce(topic, partition, batch, Protocol.ACK_FSYNCED);
+        System.out.printf("appended %d record(s) at offset %d%n", batch.size(), baseOffset);
     }
 
-    private static void consume(String[] args) throws Exception {
+    private static void consume(LogletClient client, String[] args) throws Exception {
         if (args.length < 3) {
             System.out.println("usage: loglet consume TOPIC PARTITION [FROM_OFFSET]");
             return;
@@ -169,18 +176,16 @@ public final class Loglet {
         int partition = Integer.parseInt(args[2]);
         long offset = args.length > 3 ? Long.parseLong(args[3]) : 0L;
 
-        try (LogletClient client = new LogletClient("127.0.0.1", 9092)) {
-            while (true) {
-                LogletClient.FetchResult result = client.fetch(topic, partition, offset, 1 << 20);
-                if (result.records.isEmpty()) {
-                    System.out.printf("(caught up at offset %d)%n", offset);
-                    return;
-                }
-                for (Records.Record record : result.records) {
-                    System.out.printf("%d\t%s%n", record.offset, new String(record.value, "UTF-8"));
-                }
-                offset = result.nextOffset(offset);
+        while (true) {
+            LogletClient.FetchResult result = client.fetch(topic, partition, offset, 1 << 20);
+            if (result.records.isEmpty()) {
+                System.out.printf("(caught up at offset %d)%n", offset);
+                return;
             }
+            for (Records.Record record : result.records) {
+                System.out.printf("%d\t%s%n", record.offset, new String(record.value, "UTF-8"));
+            }
+            offset = result.nextOffset(offset);
         }
     }
 

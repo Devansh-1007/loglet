@@ -50,6 +50,8 @@ public final class Protocol {
     public static final short ERR_INVALID_REQUEST = 5;
     public static final short ERR_STORAGE = 6;
     public static final short ERR_UNSUPPORTED_API = 7;
+    public static final short ERR_RECORD_TOO_LARGE = 8;
+    public static final short ERR_INTERNAL = 9;
 
     public static String errorName(short code) {
         switch (code) {
@@ -69,6 +71,10 @@ public final class Protocol {
                 return "storage failure";
             case ERR_UNSUPPORTED_API:
                 return "unsupported api key";
+            case ERR_RECORD_TOO_LARGE:
+                return "record too large";
+            case ERR_INTERNAL:
+                return "internal broker error";
             default:
                 return "error " + code;
         }
