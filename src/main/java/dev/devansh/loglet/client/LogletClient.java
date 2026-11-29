@@ -53,18 +53,10 @@ public final class LogletClient implements AutoCloseable {
     }
 
     /** Records returned by a fetch, plus how far the log goes. */
-    public static final class FetchResult {
-        public final List<Records.Record> records;
-        public final long highWatermark;
-
-        FetchResult(List<Records.Record> records, long highWatermark) {
-            this.records = records;
-            this.highWatermark = highWatermark;
-        }
-
+    public record FetchResult(List<Records.Record> records, long highWatermark) {
         /** Offset to ask for next: one past the last record, or where we already were. */
         public long nextOffset(long currentOffset) {
-            return records.isEmpty() ? currentOffset : records.get(records.size() - 1).offset + 1;
+            return records.isEmpty() ? currentOffset : records.get(records.size() - 1).offset() + 1;
         }
     }
 
@@ -95,7 +87,7 @@ public final class LogletClient implements AutoCloseable {
             throws IOException {
         int size = Protocol.stringSize(topic) + 4 + 1 + 4;
         for (PartitionLog.KeyValue kv : records) {
-            size += 4 + (kv.key == null ? 0 : kv.key.length) + 4 + kv.value.length;
+            size += 4 + (kv.key() == null ? 0 : kv.key().length) + 4 + kv.value().length;
         }
         ByteBuffer body = ByteBuffer.allocate(size);
         Protocol.putString(body, topic);
@@ -103,14 +95,14 @@ public final class LogletClient implements AutoCloseable {
         body.put(ackMode);
         body.putInt(records.size());
         for (PartitionLog.KeyValue kv : records) {
-            if (kv.key == null) {
+            if (kv.key() == null) {
                 body.putInt(-1);
             } else {
-                body.putInt(kv.key.length);
-                body.put(kv.key);
+                body.putInt(kv.key().length);
+                body.put(kv.key());
             }
-            body.putInt(kv.value.length);
-            body.put(kv.value);
+            body.putInt(kv.value().length);
+            body.put(kv.value());
         }
         body.flip();
         ByteBuffer response = request(Protocol.API_PRODUCE, body);

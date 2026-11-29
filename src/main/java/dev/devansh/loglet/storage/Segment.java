@@ -296,7 +296,7 @@ public final class Segment implements AutoCloseable {
                 if (record == null) {
                     break;                           // partial: refill from validEnd, or torn tail
                 }
-                if (record.offset != offset) {
+                if (record.offset() != offset) {
                     stop = true;                     // offsets must ascend by exactly one
                     break;
                 }

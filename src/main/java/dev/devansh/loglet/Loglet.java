@@ -1,6 +1,7 @@
 package dev.devansh.loglet;
 
 import java.io.File;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -10,6 +11,7 @@ import dev.devansh.loglet.broker.Broker;
 import dev.devansh.loglet.client.LogletClient;
 import dev.devansh.loglet.protocol.Protocol;
 import dev.devansh.loglet.storage.LogConfig;
+import dev.devansh.loglet.storage.PartitionLog;
 import dev.devansh.loglet.storage.Records;
 
 /**
@@ -158,9 +160,9 @@ public final class Loglet {
         }
         String topic = args[1];
         int partition = Integer.parseInt(args[2]);
-        List<dev.devansh.loglet.storage.PartitionLog.KeyValue> batch = new ArrayList<>();
+        List<PartitionLog.KeyValue> batch = new ArrayList<>();
         for (int i = 3; i < args.length; i++) {
-            batch.add(new dev.devansh.loglet.storage.PartitionLog.KeyValue(
+            batch.add(new PartitionLog.KeyValue(
                     null, LogletClient.utf8(args[i])));
         }
         long baseOffset = client.produce(topic, partition, batch, Protocol.ACK_FSYNCED);
@@ -178,12 +180,12 @@ public final class Loglet {
 
         while (true) {
             LogletClient.FetchResult result = client.fetch(topic, partition, offset, 1 << 20);
-            if (result.records.isEmpty()) {
+            if (result.records().isEmpty()) {
                 System.out.printf("(caught up at offset %d)%n", offset);
                 return;
             }
-            for (Records.Record record : result.records) {
-                System.out.printf("%d\t%s%n", record.offset, new String(record.value, "UTF-8"));
+            for (Records.Record record : result.records()) {
+                System.out.printf("%d\t%s%n", record.offset(), new String(record.value(), StandardCharsets.UTF_8));
             }
             offset = result.nextOffset(offset);
         }

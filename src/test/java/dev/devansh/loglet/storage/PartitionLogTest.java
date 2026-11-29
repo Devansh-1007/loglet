@@ -46,10 +46,10 @@ class PartitionLogTest {
             List<Records.Record> all = log.readRecords(0, 1 << 20);
             assertEquals(5, all.size());
             for (int i = 0; i < 5; i++) {
-                assertEquals(i, all.get(i).offset);
+                assertEquals(i, all.get(i).offset());
             }
             assertArrayEquals("d".getBytes(StandardCharsets.UTF_8),
-                    log.readRecords(3, 1 << 20).get(0).value);
+                    log.readRecords(3, 1 << 20).get(0).value());
         }
     }
 
@@ -80,7 +80,7 @@ class PartitionLogTest {
             // Every offset is readable, including ones past a segment boundary.
             for (long offset = 0; offset < 40; offset++) {
                 List<Records.Record> records = log.readRecords(offset, 1 << 20);
-                assertEquals(offset, records.get(0).offset);
+                assertEquals(offset, records.get(0).offset());
             }
         }
     }

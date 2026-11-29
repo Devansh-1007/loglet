@@ -45,30 +45,11 @@ public final class PartitionLog implements AutoCloseable {
     }
 
     /** A key/value pair on the way in, before the broker has assigned it an offset. */
-    public static final class KeyValue {
-        public final byte[] key;
-        public final byte[] value;
-
-        public KeyValue(byte[] key, byte[] value) {
-            this.key = key;
-            this.value = value;
-        }
+    public record KeyValue(byte[] key, byte[] value) {
     }
 
     /** A byte range of one segment, ready to be sent with zero copies. */
-    public static final class FetchSlice {
-        public final Segment segment;
-        public final long position;
-        public final int length;
-        public final long highWatermark;
-
-        FetchSlice(Segment segment, long position, int length, long highWatermark) {
-            this.segment = segment;
-            this.position = position;
-            this.length = length;
-            this.highWatermark = highWatermark;
-        }
-
+    public record FetchSlice(Segment segment, long position, int length, long highWatermark) {
         public boolean isEmpty() {
             return length == 0;
         }

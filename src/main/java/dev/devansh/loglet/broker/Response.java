@@ -53,16 +53,16 @@ final class Response {
      */
     static Response fetch(int correlationId, PartitionLog.FetchSlice slice) {
         ByteBuffer head = ByteBuffer.allocate(4 + 4 + 2 + 8 + 4);
-        head.putInt(4 + 2 + 8 + 4 + slice.length);
+        head.putInt(4 + 2 + 8 + 4 + slice.length());
         head.putInt(correlationId);
         head.putShort(dev.devansh.loglet.protocol.Protocol.ERR_NONE);
-        head.putLong(slice.highWatermark);
-        head.putInt(slice.length);
+        head.putLong(slice.highWatermark());
+        head.putInt(slice.length());
         head.flip();
-        return new Response(head, slice.length == 0 ? null : slice);
+        return new Response(head, slice.length() == 0 ? null : slice);
     }
 
     boolean isComplete() {
-        return !head.hasRemaining() && (slice == null || transferred >= slice.length);
+        return !head.hasRemaining() && (slice == null || transferred >= slice.length());
     }
 }

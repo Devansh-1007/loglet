@@ -129,13 +129,13 @@ public final class Bench {
                     long requestStart = System.nanoTime();
                     LogletClient.FetchResult result = client.fetch(config.topic, partition, offset, 1 << 20);
                     latencies.add(System.nanoTime() - requestStart);
-                    if (result.records.isEmpty()) {
+                    if (result.records().isEmpty()) {
                         break;
                     }
-                    records += result.records.size();
-                    bytes += (long) result.records.size() * config.valueBytes;
+                    records += result.records().size();
+                    bytes += (long) result.records().size() * config.valueBytes;
                     offset = result.nextOffset(offset);
-                    if (offset >= result.highWatermark) {
+                    if (offset >= result.highWatermark()) {
                         break;
                     }
                 }

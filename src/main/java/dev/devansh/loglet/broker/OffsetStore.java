@@ -62,12 +62,12 @@ public final class OffsetStore implements AutoCloseable {
             for (Records.Record record : batch) {
                 // Advance before validating: skipping a malformed record without
                 // moving past it would re-fetch the same batch forever.
-                offset = record.offset + 1;
-                if (record.key == null || record.value.length != 8) {
+                offset = record.offset() + 1;
+                if (record.key() == null || record.value().length != 8) {
                     continue;
                 }
-                String k = new String(record.key, StandardCharsets.UTF_8);
-                committed.put(k, ByteBuffer.wrap(record.value).getLong());
+                String k = new String(record.key(), StandardCharsets.UTF_8);
+                committed.put(k, ByteBuffer.wrap(record.value()).getLong());
             }
         }
     }

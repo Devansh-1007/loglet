@@ -30,10 +30,10 @@ class RecordsTest {
 
         buf.flip();
         Records.Record record = Records.read(buf);
-        assertEquals(7L, record.offset);
-        assertEquals(1234L, record.timestampMs);
-        assertArrayEquals(key, record.key);
-        assertArrayEquals(value, record.value);
+        assertEquals(7L, record.offset());
+        assertEquals(1234L, record.timestampMs());
+        assertArrayEquals(key, record.key());
+        assertArrayEquals(value, record.value());
         assertEquals(0, buf.remaining());
     }
 
@@ -44,7 +44,7 @@ class RecordsTest {
         ByteBuffer buf = ByteBuffer.allocate(Records.sizeOf(null, value));
         Records.write(buf, 0L, 1L, null, value);
         buf.flip();
-        assertNull(Records.read(buf).key);
+        assertNull(Records.read(buf).key());
     }
 
     @Test
@@ -62,8 +62,8 @@ class RecordsTest {
 
         List<Records.Record> records = Records.readAll(buf);
         assertEquals(2, records.size());
-        assertEquals(0L, records.get(0).offset);
-        assertEquals(1L, records.get(1).offset);
+        assertEquals(0L, records.get(0).offset());
+        assertEquals(1L, records.get(1).offset());
     }
 
     @Test

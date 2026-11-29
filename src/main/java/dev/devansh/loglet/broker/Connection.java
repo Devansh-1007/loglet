@@ -145,10 +145,10 @@ final class Connection {
             }
 
             if (response.slice != null) {
-                while (response.transferred < response.slice.length) {
-                    long sent = response.slice.segment.transferTo(
-                            response.slice.position + response.transferred,
-                            response.slice.length - response.transferred,
+                while (response.transferred < response.slice.length()) {
+                    long sent = response.slice.segment().transferTo(
+                            response.slice.position() + response.transferred,
+                            response.slice.length() - response.transferred,
                             channel);
                     if (sent <= 0) {
                         return;                               // socket full

@@ -52,19 +52,7 @@ public final class Records {
     public static final int MAX_RECORD_BYTES = 64 * 1024 * 1024;
 
     /** One decoded record. Immutable and dumb on purpose. */
-    public static final class Record {
-        public final long offset;
-        public final long timestampMs;
-        public final byte[] key;
-        public final byte[] value;
-
-        public Record(long offset, long timestampMs, byte[] key, byte[] value) {
-            this.offset = offset;
-            this.timestampMs = timestampMs;
-            this.key = key;
-            this.value = value;
-        }
-
+    public record Record(long offset, long timestampMs, byte[] key, byte[] value) {
         @Override
         public String toString() {
             return "Record(offset=" + offset + ", valueBytes=" + (value == null ? 0 : value.length) + ")";

@@ -54,30 +54,19 @@ public final class Protocol {
     public static final short ERR_INTERNAL = 9;
 
     public static String errorName(short code) {
-        switch (code) {
-            case ERR_NONE:
-                return "none";
-            case ERR_UNKNOWN_TOPIC:
-                return "unknown topic";
-            case ERR_UNKNOWN_PARTITION:
-                return "unknown partition";
-            case ERR_OFFSET_OUT_OF_RANGE:
-                return "offset out of range";
-            case ERR_TOPIC_EXISTS:
-                return "topic already exists";
-            case ERR_INVALID_REQUEST:
-                return "malformed request";
-            case ERR_STORAGE:
-                return "storage failure";
-            case ERR_UNSUPPORTED_API:
-                return "unsupported api key";
-            case ERR_RECORD_TOO_LARGE:
-                return "record too large";
-            case ERR_INTERNAL:
-                return "internal broker error";
-            default:
-                return "error " + code;
-        }
+        return switch (code) {
+            case ERR_NONE -> "none";
+            case ERR_UNKNOWN_TOPIC -> "unknown topic";
+            case ERR_UNKNOWN_PARTITION -> "unknown partition";
+            case ERR_OFFSET_OUT_OF_RANGE -> "offset out of range";
+            case ERR_TOPIC_EXISTS -> "topic already exists";
+            case ERR_INVALID_REQUEST -> "malformed request";
+            case ERR_STORAGE -> "storage failure";
+            case ERR_UNSUPPORTED_API -> "unsupported api key";
+            case ERR_RECORD_TOO_LARGE -> "record too large";
+            case ERR_INTERNAL -> "internal broker error";
+            default -> "error " + code;
+        };
     }
 
     // ---- Ack modes (durability the producer asks for) -------------------
