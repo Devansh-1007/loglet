@@ -11,9 +11,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 11 is the language level the code targets; 21 proves it still compiles
-        # and passes on a modern JVM with a different GC and JIT.
-        java: ['11', '21']
+        # 21 is the language level the code targets (see <release> in pom.xml).
+        # 25 proves it still compiles and passes on the next LTS, with a
+        # different GC and JIT — that's what the second leg is actually for.
+        java: ['21', '25']
 
     steps:
       - uses: actions/checkout@v4

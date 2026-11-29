@@ -215,8 +215,10 @@ served, restart durability for both data and committed offsets, error codes on a
 live connection, and a ~2 MiB fetch that only passes if partial socket writes and
 `transferTo` resumption are handled.
 
-CI runs the suite on JDK 11 and 21, then starts a real broker, round-trips a
+CI runs the suite on JDK 21 and 25, then starts a real broker, round-trips a
 message, restarts it and reads the message back.
+
+**Requires JDK 21 or newer** (`<release>21</release>` in `pom.xml`).
 
 ## Deliberately not built
 
