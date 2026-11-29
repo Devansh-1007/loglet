@@ -162,11 +162,10 @@ public final class Broker implements AutoCloseable {
                             continue;
                         }
                         Connection connection = (Connection) key.attachment();
-                        if (key.isReadable() && !connection.onReadable(now)) {
-                            connection.close();
-                            continue;
+                        if (key.isReadable()) {
+                            connection.onReadable(now);
                         }
-                        if (key.isValid() && key.isWritable()) {
+                        if (key.isValid() && !connection.isClosed() && key.isWritable()) {
                             connection.service(now);
                         }
                     } catch (IOException | RuntimeException e) {

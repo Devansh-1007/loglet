@@ -163,4 +163,31 @@ class RecoveryTest {
         }
         assertTrue(!leftover.exists());
     }
+
+    @Test
+    @DisplayName("a gap followed by an emptied segment still reaches the next records, and does not block retention")
+    void gapThenEmptySegment(@TempDir File dir) throws IOException {
+        LogConfig config = new LogConfig().segmentBytes(10 * RECORD_BYTES);
+        try (PartitionLog log = new PartitionLog(dir, config)) {
+            for (int i = 0; i < 60; i++) {
+                log.append(filler(1));
+            }
+        }
+        assertTrue(new File(dir, PartitionLog.CHECKPOINT_FILE).delete());
+        corrupt(segmentFile(dir, 0), 2);
+        try (RandomAccessFile raf = new RandomAccessFile(segmentFile(dir, 10), "rw")) {
+            raf.setLength(0);                            // what a power cut can leave of a file
+        }
+        try (PartitionLog reopened = new PartitionLog(dir, config.copy().retentionMs(1))) {
+            assertEquals(20L, reopened.readRecords(2, 1 << 16).get(0).offset(),
+                    "the read skips the truncated tail and the empty segment");
+            reopened.flush();
+            List<Segment> removed = reopened.applyRetention(Long.MAX_VALUE / 2);
+            assertEquals(reopened.segmentCount() + removed.size() - 1, removed.size(),
+                    "every sealed segment expires, the empty one included");
+            for (Segment segment : removed) {
+                segment.delete();
+            }
+        }
+    }
 }

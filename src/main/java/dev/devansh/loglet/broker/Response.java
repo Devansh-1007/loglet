@@ -68,6 +68,12 @@ final class Response {
         return of(correlationId, errorCode, null);
     }
 
+    /** Out of range, with the range: {@code int64 logStartOffset | int64 logEndOffset}, so the client can reset. */
+    static Response outOfRange(int correlationId, PartitionLog.OffsetOutOfRangeException e) {
+        ByteBuffer body = ByteBuffer.allocate(16).putLong(e.logStartOffset).putLong(e.logEndOffset).flip();
+        return of(correlationId, Protocol.ERR_OFFSET_OUT_OF_RANGE, body);
+    }
+
     /**
      * A fetch response: header in the heap, records straight off the disk.
      * Body layout is {@code int64 highWatermark | int64 logStartOffset | int32 byteCount | bytes}.

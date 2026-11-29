@@ -6,6 +6,7 @@ import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.channels.ClosedChannelException;
 import java.nio.channels.FileChannel;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -56,6 +57,8 @@ public final class PartitionLog implements AutoCloseable {
     private Segment active;
     private long nextOffset;
     private long recordsSinceFlush;
+    /** A segment file was created since the last flush, so its directory entry needs forcing too. */
+    private boolean directoryDirty;
     private long oldestUnflushedMs = -1;
     private volatile long durableOffset;
     /** Where durableOffset falls on disk: the segment and its size at that flush. */
@@ -66,8 +69,12 @@ public final class PartitionLog implements AutoCloseable {
     public PartitionLog(File directory, LogConfig config) throws IOException {
         this.directory = directory;
         this.config = config;
-        if (!directory.isDirectory() && !directory.mkdirs()) {
+        boolean created = !directory.isDirectory();
+        if (created && !directory.mkdirs()) {
             throw new IOException("cannot create log directory " + directory);
+        }
+        if (created) {
+            syncDirectory(directory.getAbsoluteFile().getParentFile());
         }
         this.checkpoint = new RandomAccessFile(new File(directory, CHECKPOINT_FILE), "rw").getChannel();
         try {
@@ -119,6 +126,7 @@ public final class PartitionLog implements AutoCloseable {
             durableOffset = 0L;
             durableSegment = active;
             writeCheckpoint(0L);
+            syncDirectory(directory);
             return;
         }
 
@@ -138,6 +146,22 @@ public final class PartitionLog implements AutoCloseable {
         durableSegment = active;
         durableSegmentSize = active.size();
         writeCheckpoint(nextOffset);
+    }
+
+    /**
+     * fsync a directory, so that a file created in it survives a power cut. Forcing
+     * a file's data does not, by POSIX, make its directory entry durable; a freshly
+     * rolled segment could otherwise vanish whole, offsets the checkpoint already
+     * called durable with it. Kafka does the same on roll. Windows cannot open a
+     * directory as a channel and its file systems do not need it.
+     */
+    static void syncDirectory(File dir) throws IOException {
+        if (dir == null || System.getProperty("os.name", "").startsWith("Windows")) {
+            return;
+        }
+        try (FileChannel channel = FileChannel.open(dir.toPath(), StandardOpenOption.READ)) {
+            channel.force(true);
+        }
     }
 
     private long lowestUnverified(long recoveryPoint) {
@@ -354,6 +378,7 @@ public final class PartitionLog implements AutoCloseable {
             return;
         }
         Segment rolled = Segment.create(directory, nextOffset, config.indexIntervalBytes);
+        directoryDirty = true;
         unsynced.add(active);
         segments.put(nextOffset, rolled);
         active = rolled;
@@ -395,6 +420,7 @@ public final class PartitionLog implements AutoCloseable {
             List<Segment> sealed;
             Segment current;
             long currentSize;
+            boolean newFiles;
             long target;
             synchronized (this) {
                 if (failure != null) {
@@ -408,6 +434,8 @@ public final class PartitionLog implements AutoCloseable {
                 unsynced.clear();
                 current = active;
                 currentSize = active.size();
+                newFiles = directoryDirty;
+                directoryDirty = false;
                 recordsSinceFlush = 0;
                 oldestUnflushedMs = -1;
             }
@@ -420,6 +448,9 @@ public final class PartitionLog implements AutoCloseable {
                     }
                 }
                 current.flush();
+                if (newFiles) {
+                    syncDirectory(directory);
+                }
             } catch (IOException e) {
                 failure = new IOException("fsync failed; " + directory.getName() + " is read-only", e);
                 throw failure;
@@ -457,22 +488,31 @@ public final class PartitionLog implements AutoCloseable {
         if (offset < start) {
             throw new OffsetOutOfRangeException(offset, start, nextOffset);
         }
+        if (offset > nextOffset) {
+            // Past the end is not "caught up": after a crash loses unflushed data, a
+            // consumer can hold an offset the log no longer reaches, and new records
+            // will reuse the offsets below it. Saying so lets it reset instead of
+            // silently skipping them. Kafka answers the same way.
+            throw new OffsetOutOfRangeException(offset, start, nextOffset);
+        }
         long visibleEnd = visibleEnd();
         if (offset >= visibleEnd) {
             return new FetchSlice(active, active.size(), 0, visibleEnd, start);   // caught up
         }
 
-        Map.Entry<Long, Segment> entry = segments.floorEntry(offset);
-        Segment segment = entry.getValue();
+        Segment segment = segments.floorEntry(offset).getValue();
         long position;
         if (offset >= segment.nextOffset()) {
-            Map.Entry<Long, Segment> next = segments.higherEntry(entry.getKey());
-            if (next == null) {
-                throw new OffsetOutOfRangeException(offset, start, nextOffset);
-            }
-            segment = next.getValue();
+            // A gap left by recovery: skip to the next segment holding records.
+            do {
+                Map.Entry<Long, Segment> next = segments.higherEntry(segment.baseOffset());
+                if (next == null) {
+                    throw new OffsetOutOfRangeException(offset, start, nextOffset);
+                }
+                segment = next.getValue();
+            } while (segment.isEmpty() && segment != active);
             position = 0;
-            if (segment.baseOffset() >= visibleEnd) {
+            if (segment.baseOffset() >= visibleEnd || segment.isEmpty()) {
                 return new FetchSlice(active, active.size(), 0, visibleEnd, start);
             }
         } else {
@@ -556,7 +596,9 @@ public final class PartitionLog implements AutoCloseable {
             boolean expired = config.retentionMs >= 0 && segment.maxTimestampMs() >= 0
                     && nowMs - segment.maxTimestampMs() > config.retentionMs;
             boolean oversized = config.retentionBytes >= 0 && total - segment.size() >= config.retentionBytes;
-            if (!expired && !oversized) {
+            // An empty sealed segment (what recovery leaves of a file a power cut
+            // emptied) has no timestamp to expire by, and must not block the rest.
+            if (!expired && !oversized && !segment.isEmpty()) {
                 break;
             }
             it.remove();
@@ -591,8 +633,13 @@ public final class PartitionLog implements AutoCloseable {
     public static class OffsetOutOfRangeException extends IOException {
         private static final long serialVersionUID = 1L;
 
+        public final long logStartOffset;
+        public final long logEndOffset;
+
         public OffsetOutOfRangeException(long requested, long start, long end) {
-            super("offset " + requested + " outside [" + start + ", " + end + ")");
+            super("offset " + requested + " outside [" + start + ", " + end + "]");
+            this.logStartOffset = start;
+            this.logEndOffset = end;
         }
     }
 }

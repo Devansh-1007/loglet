@@ -75,7 +75,7 @@ final class RequestHandler {
         } catch (BufferUnderflowException | IllegalArgumentException e) {
             return Response.error(correlationId, Protocol.ERR_INVALID_REQUEST);
         } catch (PartitionLog.OffsetOutOfRangeException e) {
-            return Response.error(correlationId, Protocol.ERR_OFFSET_OUT_OF_RANGE);
+            return Response.outOfRange(correlationId, e);
         } catch (IOException e) {
             System.err.println("loglet: storage failure: " + e);
             return Response.error(correlationId, Protocol.ERR_STORAGE);
@@ -201,7 +201,7 @@ final class RequestHandler {
                 PartitionLog.FetchSlice slice = log.read(offset, maxBytes);
                 return !slice.isEmpty() || nowMs >= deadlineMs ? Response.fetch(correlationId, slice) : null;
             } catch (PartitionLog.OffsetOutOfRangeException e) {
-                return Response.error(correlationId, Protocol.ERR_OFFSET_OUT_OF_RANGE);
+                return Response.outOfRange(correlationId, e);
             }
         }
     }

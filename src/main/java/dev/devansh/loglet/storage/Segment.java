@@ -65,7 +65,12 @@ public final class Segment implements AutoCloseable {
         this.logFile = new File(directory, fileName(baseOffset) + LOG_SUFFIX);
         this.indexFile = new File(directory, fileName(baseOffset) + INDEX_SUFFIX);
         this.logChannel = new RandomAccessFile(logFile, "rw").getChannel();
-        this.indexChannel = new RandomAccessFile(indexFile, "rw").getChannel();
+        try {
+            this.indexChannel = new RandomAccessFile(indexFile, "rw").getChannel();
+        } catch (IOException e) {
+            logChannel.close();
+            throw e;
+        }
         this.size = logChannel.size();
         this.nextOffset = baseOffset;
     }

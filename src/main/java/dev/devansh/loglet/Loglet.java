@@ -220,13 +220,11 @@ public final class Loglet {
             LogletClient.FetchResult result;
             try {
                 result = client.fetch(topic, partition, offset, 1 << 20, follow ? 10_000 : 0);
-            } catch (LogletClient.LogletException e) {
-                if (e.errorCode != Protocol.ERR_OFFSET_OUT_OF_RANGE) {
-                    throw e;
-                }
-                long start = client.fetch(topic, partition, Long.MAX_VALUE / 2, 1).logStartOffset();
-                System.out.printf("(offset %d has expired; resuming from %d)%n", offset, start);
-                offset = start;
+            } catch (LogletClient.OffsetOutOfRangeException e) {
+                long reset = offset < e.logStartOffset ? e.logStartOffset : e.logEndOffset;
+                System.out.printf("(offset %d is outside [%d, %d]; resuming from %d)%n",
+                        offset, e.logStartOffset, e.logEndOffset, reset);
+                offset = reset;
                 continue;
             }
             for (Records.Record record : result.records()) {

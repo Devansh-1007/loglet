@@ -156,6 +156,10 @@ class PartitionLogTest {
             log.append(batch("a"));
             assertTrue(log.readRecords(1, 1 << 20).isEmpty(), "caught up is not an error");
             assertThrows(PartitionLog.OffsetOutOfRangeException.class, () -> log.read(-1, 1024));
+            PartitionLog.OffsetOutOfRangeException past = assertThrows(
+                    PartitionLog.OffsetOutOfRangeException.class, () -> log.read(5, 1024));
+            assertEquals(0L, past.logStartOffset);
+            assertEquals(1L, past.logEndOffset, "past the end is out of range, not caught up");
         }
     }
 

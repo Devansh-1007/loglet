@@ -50,6 +50,7 @@ final class Connection {
     /** Always in write mode between calls: position is the end of the buffered bytes. */
     private ByteBuffer readBuffer = ByteBuffer.allocate(INITIAL_READ_BUFFER);
     private boolean socketFull;
+    private boolean inputClosed;
     private boolean closed;
 
     Connection(SocketChannel channel, SelectionKey key, RequestHandler handler, Set<Connection> waiting) {
@@ -77,14 +78,14 @@ final class Connection {
      * Read whatever is available, answer every complete frame, and write as much
      * of the answers as the socket takes right now.
      *
-     * @return false if the peer closed the connection
+     * <p>A peer that half-closes after sending (shutdown of its output) still
+     * gets every answer: the connection closes once the outbox is empty.
      */
-    boolean onReadable(long nowMs) throws IOException {
+    void onReadable(long nowMs) throws IOException {
         if (channel.read(readBuffer) < 0) {
-            return false;
+            inputClosed = true;
         }
         service(nowMs);
-        return true;
     }
 
     /**
@@ -94,20 +95,28 @@ final class Connection {
      */
     void service(long nowMs) throws IOException {
         while (true) {
-            boolean dispatched = dispatch();
+            dispatch();
             boolean drained = drain(nowMs);
-            // Loop only when the outbox emptied and there may be buffered frames
-            // that backpressure held back; otherwise the next event resumes.
-            if (!dispatched || !drained) {
+            // Go round again only if the outbox emptied and a whole frame that
+            // backpressure held back is still buffered. Nothing else will wake this
+            // connection for it: the client sent it long ago and is now waiting.
+            if (!drained || !hasBufferedFrame()) {
                 break;
             }
+        }
+        if (inputClosed && outbox.isEmpty()) {
+            close();
+            return;
         }
         updateInterest();
     }
 
-    /** Hand complete frames to the handler, up to the outbox limit. True if any were. */
-    private boolean dispatch() throws IOException {
-        boolean any = false;
+    private boolean hasBufferedFrame() {
+        return readBuffer.position() >= 4 && readBuffer.position() >= 4L + readBuffer.getInt(0);
+    }
+
+    /** Hand complete frames to the handler, up to the outbox limit. */
+    private void dispatch() throws IOException {
         readBuffer.flip();
         try {
             while (outbox.size() < MAX_QUEUED_RESPONSES && readBuffer.remaining() >= 4) {
@@ -132,13 +141,11 @@ final class Connection {
                     throw new IOException("frame too short to answer - closing connection");
                 }
                 outbox.addLast(response);
-                any = true;
             }
         } finally {
             readBuffer.compact();
         }
         growIfNeeded();
-        return any;
     }
 
     /** Grow only when a real frame demands it — steady state never reallocates. */
@@ -207,7 +214,7 @@ final class Connection {
             return;
         }
         int ops = 0;
-        if (outbox.size() < MAX_QUEUED_RESPONSES) {
+        if (!inputClosed && outbox.size() < MAX_QUEUED_RESPONSES) {
             ops |= SelectionKey.OP_READ;
         }
         if (socketFull) {

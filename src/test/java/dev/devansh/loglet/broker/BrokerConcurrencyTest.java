@@ -183,7 +183,8 @@ class BrokerConcurrencyTest {
                 long start = 0;
                 while (start == 0 && System.currentTimeMillis() < deadline) {
                     Thread.sleep(50);
-                    start = client.fetch("rolling", 0, 1_000_000, 1).logStartOffset();
+                    long end = client.metadata().get("rolling")[0];
+                    start = client.fetch("rolling", 0, end, 1).logStartOffset();
                 }
                 assertTrue(start > 0, "old segments were expired");
                 LogletClient.LogletException expired = org.junit.jupiter.api.Assertions.assertThrows(
@@ -193,6 +194,85 @@ class BrokerConcurrencyTest {
             }
             File[] remaining = new File(dir, "rolling-0").listFiles((d, n) -> n.endsWith(".log"));
             assertTrue(remaining != null && remaining.length <= 4, "expired files are deleted from disk");
+        }
+    }
+
+    /** Write {@code count} produce frames, preceded by a long-poll fetch, in one socket write. */
+    private static byte[] longPollThenProduces(int count) throws Exception {
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(bytes);
+        byte[] topic = "jam".getBytes(StandardCharsets.UTF_8);
+        out.writeInt(2 + 4 + 2 + topic.length + 4 + 8 + 4 + 4);
+        out.writeShort(Protocol.API_FETCH);
+        out.writeInt(0);
+        out.writeShort(topic.length);
+        out.write(topic);
+        out.writeInt(0);
+        out.writeLong(0);
+        out.writeInt(1 << 16);
+        out.writeInt(1_000);
+        for (int i = 1; i <= count; i++) {
+            out.writeInt(2 + 4 + 2 + topic.length + 4 + 1 + 4 + 4 + 4 + 1);
+            out.writeShort(Protocol.API_PRODUCE);
+            out.writeInt(i);
+            out.writeShort(topic.length);
+            out.write(topic);
+            out.writeInt(0);
+            out.writeByte(Protocol.ACK_WRITTEN);
+            out.writeInt(1);
+            out.writeInt(-1);
+            out.writeInt(1);
+            out.writeByte('x');
+        }
+        return bytes.toByteArray();
+    }
+
+    @Test
+    @DisplayName("frames held back by a full outbox are answered once it drains, with no further bytes from the client")
+    void heldBackFramesAreNotStranded(@TempDir File dir) throws Exception {
+        int produces = Connection.MAX_QUEUED_RESPONSES + 43;
+        try (Broker broker = new Broker(dir, 0, new LogConfig())) {
+            broker.start();
+            try (LogletClient admin = new LogletClient("127.0.0.1", broker.port())) {
+                admin.createTopic("jam", 1);
+            }
+            try (Socket socket = new Socket("127.0.0.1", broker.port())) {
+                socket.setSoTimeout(5_000);
+                socket.getOutputStream().write(longPollThenProduces(produces));
+                socket.getOutputStream().flush();
+                DataInputStream in = new DataInputStream(socket.getInputStream());
+                for (int i = 0; i <= produces; i++) {
+                    int length = in.readInt();
+                    assertEquals(i, in.readInt(), "response " + i + " of " + produces);
+                    in.readFully(new byte[length - 4]);
+                }
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("a client that half-closes after sending still receives every response")
+    void halfCloseStillGetsAnswers(@TempDir File dir) throws Exception {
+        try (Broker broker = new Broker(dir, 0, new LogConfig());
+             Socket socket = new Socket()) {
+            broker.start();
+            socket.connect(new java.net.InetSocketAddress("127.0.0.1", broker.port()));
+            socket.setSoTimeout(5_000);
+            DataOutputStream out = new DataOutputStream(socket.getOutputStream());
+            for (int i = 0; i < 50; i++) {
+                out.writeInt(6);
+                out.writeShort(Protocol.API_METADATA);
+                out.writeInt(i);
+            }
+            out.flush();
+            socket.shutdownOutput();
+            DataInputStream in = new DataInputStream(socket.getInputStream());
+            for (int i = 0; i < 50; i++) {
+                int length = in.readInt();
+                assertEquals(i, in.readInt());
+                in.readFully(new byte[length - 4]);
+            }
+            assertEquals(-1, in.read(), "then the broker closes its side");
         }
     }
 }

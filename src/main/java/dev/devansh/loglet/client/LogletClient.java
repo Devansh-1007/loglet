@@ -232,6 +232,9 @@ public final class LogletClient implements AutoCloseable {
         if (responseId != id) {
             throw new IOException("correlation id mismatch: sent " + id + ", got " + responseId);
         }
+        if (errorCode == Protocol.ERR_OFFSET_OUT_OF_RANGE && response.remaining() >= 16) {
+            throw new OffsetOutOfRangeException(response.getLong(), response.getLong());
+        }
         if (errorCode != Protocol.ERR_NONE) {
             throw new LogletException(errorCode);
         }
@@ -256,6 +259,20 @@ public final class LogletClient implements AutoCloseable {
         public LogletException(short errorCode) {
             super("loglet error: " + Protocol.errorName(errorCode));
             this.errorCode = errorCode;
+        }
+    }
+
+    /** The offset asked for is not in the log; the log currently spans [start, end]. */
+    public static class OffsetOutOfRangeException extends LogletException {
+        private static final long serialVersionUID = 1L;
+
+        public final long logStartOffset;
+        public final long logEndOffset;
+
+        public OffsetOutOfRangeException(long logStartOffset, long logEndOffset) {
+            super(Protocol.ERR_OFFSET_OUT_OF_RANGE);
+            this.logStartOffset = logStartOffset;
+            this.logEndOffset = logEndOffset;
         }
     }
 }

@@ -109,8 +109,21 @@ public final class TopicRegistry implements AutoCloseable {
             return false;
         }
         PartitionLog[] logs = new PartitionLog[partitions];
-        for (int i = 0; i < partitions; i++) {
-            logs[i] = new PartitionLog(new File(dataDirectory, topic + "-" + i), logConfig);
+        try {
+            for (int i = 0; i < partitions; i++) {
+                logs[i] = new PartitionLog(new File(dataDirectory, topic + "-" + i), logConfig);
+            }
+        } catch (IOException | RuntimeException e) {
+            for (PartitionLog log : logs) {
+                if (log != null) {
+                    try {
+                        log.close();
+                    } catch (IOException ignored) {
+                        // already failing
+                    }
+                }
+            }
+            throw e;
         }
         topics.put(topic, logs);
         return true;
