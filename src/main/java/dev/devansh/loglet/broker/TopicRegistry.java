@@ -134,6 +134,15 @@ public final class TopicRegistry implements AutoCloseable {
         return logs[partition];
     }
 
+    /** Every partition log of every topic; safe to call from any thread. */
+    public List<PartitionLog> allLogs() {
+        List<PartitionLog> all = new ArrayList<>();
+        for (PartitionLog[] logs : topics.values()) {
+            all.addAll(List.of(logs));
+        }
+        return all;
+    }
+
     public List<String> topicNames() {
         return new ArrayList<>(new TreeMap<>(topics).keySet());
     }

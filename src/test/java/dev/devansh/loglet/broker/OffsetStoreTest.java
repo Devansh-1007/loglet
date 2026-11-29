@@ -1,7 +1,9 @@
 package dev.devansh.loglet.broker;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
 import java.io.IOException;
@@ -49,6 +51,32 @@ class OffsetStoreTest {
             assertEquals(9L, store.fetch("g", "t", 0));
             assertEquals(4L, store.fetch("g", "t", 1));
             assertEquals(-1L, store.fetch("other", "t", 0));
+        }
+    }
+
+    @Test
+    @DisplayName("compaction drops history but replay still reconstructs every latest commit")
+    void compaction(@TempDir File dir) throws IOException {
+        LogConfig small = new LogConfig().segmentBytes(1024);
+        try (OffsetStore store = new OffsetStore(dir, small)) {
+            for (int round = 0; round < 50; round++) {
+                for (int p = 0; p < 4; p++) {
+                    store.commit("g", "t", p, round * 10L + p);
+                }
+            }
+            int before = store.log().segmentCount();
+            assertTrue(before >= OffsetStore.COMPACT_AT_SEGMENTS);
+            List<dev.devansh.loglet.storage.Segment> removed = store.compact();
+            assertFalse(removed.isEmpty());
+            for (dev.devansh.loglet.storage.Segment segment : removed) {
+                segment.delete();
+            }
+            assertTrue(store.log().segmentCount() < before);
+        }
+        try (OffsetStore store = new OffsetStore(dir, small)) {
+            for (int p = 0; p < 4; p++) {
+                assertEquals(490L + p, store.fetch("g", "t", p));
+            }
         }
     }
 }

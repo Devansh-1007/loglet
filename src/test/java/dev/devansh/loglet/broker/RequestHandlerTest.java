@@ -36,7 +36,13 @@ class RequestHandlerTest {
     void open() throws IOException {
         topics = new TopicRegistry(dir, new LogConfig());
         offsets = new OffsetStore(dir);
-        handler = new RequestHandler(topics, offsets);
+        handler = new RequestHandler(topics, offsets, log -> {
+            try {
+                log.flush();
+            } catch (IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        });
         topics.create("t", 1);
     }
 

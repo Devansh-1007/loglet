@@ -53,7 +53,12 @@ public final class LogletClient implements AutoCloseable {
     }
 
     /** Records returned by a fetch, plus how far the log goes. */
-    public record FetchResult(List<Records.Record> records, long highWatermark) {
+    /**
+     * @param highWatermark the log end offset when the fetch was answered
+     * @param logStartOffset the oldest offset retention has kept; fetching below
+     *     it is {@code ERR_OFFSET_OUT_OF_RANGE}
+     */
+    public record FetchResult(List<Records.Record> records, long highWatermark, long logStartOffset) {
         /** Offset to ask for next: one past the last record, or where we already were. */
         public long nextOffset(long currentOffset) {
             return records.isEmpty() ? currentOffset : records.get(records.size() - 1).offset() + 1;
@@ -118,18 +123,48 @@ public final class LogletClient implements AutoCloseable {
     }
 
     public FetchResult fetch(String topic, int partition, long offset, int maxBytes) throws IOException {
-        ByteBuffer body = ByteBuffer.allocate(Protocol.stringSize(topic) + 4 + 8 + 4);
+        return fetch(topic, partition, offset, maxBytes, 0);
+    }
+
+    /**
+     * Fetch, and if the consumer is caught up, let the broker hold the request for
+     * up to {@code maxWaitMs} until something arrives. The call returns as soon as
+     * there is data, so a tailing consumer sees a new record within a round trip
+     * of its append, without polling.
+     */
+    public FetchResult fetch(String topic, int partition, long offset, int maxBytes, int maxWaitMs)
+            throws IOException {
+        ByteBuffer body = ByteBuffer.allocate(Protocol.stringSize(topic) + 4 + 8 + 4 + 4);
         Protocol.putString(body, topic);
         body.putInt(partition);
         body.putLong(offset);
         body.putInt(maxBytes);
+        body.putInt(maxWaitMs);
         body.flip();
-        ByteBuffer response = request(Protocol.API_FETCH, body);
+        int timeout = socket.getSoTimeout();
+        if (maxWaitMs > 0 && timeout > 0 && timeout < maxWaitMs + 5_000) {
+            socket.setSoTimeout(maxWaitMs + 5_000);
+        }
+        ByteBuffer response;
+        try {
+            response = request(Protocol.API_FETCH, body);
+        } finally {
+            socket.setSoTimeout(timeout);
+        }
         long highWatermark = response.getLong();
+        long logStartOffset = response.getLong();
         int byteCount = response.getInt();
         ByteBuffer payload = response.slice();
         payload.limit(byteCount);
-        return new FetchResult(Records.readAll(payload), highWatermark);
+        return new FetchResult(Records.readAll(payload), highWatermark, logStartOffset);
+    }
+
+    /**
+     * Pick a partition for a key the way every Kafka-style producer does: hash the
+     * key bytes, so one key always lands in one partition and stays ordered.
+     */
+    public static int partitionFor(byte[] key, int partitions) {
+        return Math.floorMod(java.util.Arrays.hashCode(key), partitions);
     }
 
     public void commit(String group, String topic, int partition, long offset) throws IOException {

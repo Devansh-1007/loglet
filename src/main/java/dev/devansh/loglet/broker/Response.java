@@ -1,7 +1,9 @@
 package dev.devansh.loglet.broker;
 
+import java.io.IOException;
 import java.nio.ByteBuffer;
 
+import dev.devansh.loglet.protocol.Protocol;
 import dev.devansh.loglet.storage.PartitionLog;
 
 /**
@@ -13,6 +15,13 @@ import dev.devansh.loglet.storage.PartitionLog;
  * {@code FileChannel.transferTo}, so the payload goes page cache to socket
  * inside the kernel.
  *
+ * <p>Either shape may be <b>deferred</b>: known to be needed, not yet sendable. A
+ * produce acknowledged only once durable waits for the flusher to fsync past its
+ * last offset; a long-poll fetch waits for data or its deadline. A deferred
+ * response holds its place in the connection's outbox, so responses on one
+ * connection still go out in request order — the same guarantee Kafka gives —
+ * while the event loop moves on to every other connection.
+ *
  * <p>{@link #transferred} exists because a non-blocking socket accepts whatever
  * it feels like: a 1 MiB fetch can go out in a dozen partial transfers, and the
  * event loop has to be able to put the response down and pick it up again when
@@ -20,11 +29,23 @@ import dev.devansh.loglet.storage.PartitionLog;
  */
 final class Response {
 
-    final ByteBuffer head;
-    final PartitionLog.FetchSlice slice;
-    long transferred;
+    /** Something that will become a response: a durable ack, or a parked fetch. */
+    interface Deferred {
+        /** @return the response to send now, or null to keep waiting */
+        Response poll(long nowMs) throws IOException;
 
-    private Response(ByteBuffer head, PartitionLog.FetchSlice slice) {
+        /** When to stop waiting and call {@link #poll} regardless; {@code Long.MAX_VALUE} for never. */
+        long deadlineMs();
+    }
+
+    final int correlationId;
+    ByteBuffer head;
+    PartitionLog.FetchSlice slice;
+    long transferred;
+    private Deferred deferred;
+
+    private Response(int correlationId, ByteBuffer head, PartitionLog.FetchSlice slice) {
+        this.correlationId = correlationId;
         this.head = head;
         this.slice = slice;
     }
@@ -40,7 +61,7 @@ final class Response {
             head.put(body);
         }
         head.flip();
-        return new Response(head, null);
+        return new Response(correlationId, head, null);
     }
 
     static Response error(int correlationId, short errorCode) {
@@ -49,20 +70,73 @@ final class Response {
 
     /**
      * A fetch response: header in the heap, records straight off the disk.
-     * Body layout is {@code int64 highWatermark | int32 byteCount | bytes}.
+     * Body layout is {@code int64 highWatermark | int64 logStartOffset | int32 byteCount | bytes}.
      */
     static Response fetch(int correlationId, PartitionLog.FetchSlice slice) {
-        ByteBuffer head = ByteBuffer.allocate(4 + 4 + 2 + 8 + 4);
-        head.putInt(4 + 2 + 8 + 4 + slice.length());
+        ByteBuffer head = ByteBuffer.allocate(4 + 4 + 2 + 8 + 8 + 4);
+        head.putInt(4 + 2 + 8 + 8 + 4 + slice.length());
         head.putInt(correlationId);
-        head.putShort(dev.devansh.loglet.protocol.Protocol.ERR_NONE);
+        head.putShort(Protocol.ERR_NONE);
         head.putLong(slice.highWatermark());
+        head.putLong(slice.logStartOffset());
         head.putInt(slice.length());
         head.flip();
-        return new Response(head, slice.length() == 0 ? null : slice);
+        return new Response(correlationId, head, slice.isEmpty() ? null : slice);
+    }
+
+    static Response deferred(int correlationId, Deferred deferred) {
+        Response response = new Response(correlationId, null, null);
+        response.deferred = deferred;
+        return response;
+    }
+
+    /**
+     * {@code success}, but only once every offset below {@code offset} is on the
+     * device. If the fsync fails the client gets {@code ERR_STORAGE} instead —
+     * never a success for data that may not exist after a power cut.
+     */
+    static Response whenDurable(Response success, PartitionLog log, long offset) {
+        Deferred wait = new Deferred() {
+            @Override
+            public Response poll(long nowMs) {
+                if (log.failure() != null) {
+                    return error(success.correlationId, Protocol.ERR_STORAGE);
+                }
+                return log.durableOffset() >= offset ? success : null;
+            }
+
+            @Override
+            public long deadlineMs() {
+                return Long.MAX_VALUE;
+            }
+        };
+        return deferred(success.correlationId, wait);
+    }
+
+    boolean isDeferred() {
+        return deferred != null;
+    }
+
+    long deadlineMs() {
+        return deferred == null ? Long.MAX_VALUE : deferred.deadlineMs();
+    }
+
+    /** Resolve a deferred response if it can be; true once there are bytes to send. */
+    boolean ready(long nowMs) throws IOException {
+        if (deferred == null) {
+            return true;
+        }
+        Response done = deferred.poll(nowMs);
+        if (done == null) {
+            return false;
+        }
+        head = done.head;
+        slice = done.slice;
+        deferred = null;
+        return true;
     }
 
     boolean isComplete() {
-        return !head.hasRemaining() && (slice == null || transferred >= slice.length());
+        return deferred == null && !head.hasRemaining() && (slice == null || transferred >= slice.length());
     }
 }
