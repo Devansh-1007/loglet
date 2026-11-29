@@ -56,14 +56,13 @@ public final class Bench {
             admin.ensureTopic(config.topic, config.partitions);
         }
 
-        System.out.printf("loglet bench - %,d records x %dB, batch %d, %d producer(s), ack=%s%n",
-                config.records, config.valueBytes, config.batchSize, config.producers,
-                config.ackMode == Protocol.ACK_FSYNCED ? "fsynced" : "written");
-
         if (config.endToEnd) {
             endToEnd(config);
             return;
         }
+        System.out.printf("loglet bench - %,d records x %dB, batch %d, %d producer(s), ack=%s%n",
+                config.records, config.valueBytes, config.batchSize, config.producers,
+                config.ackMode == Protocol.ACK_FSYNCED ? "fsynced" : "written");
         produce(config);
         if (config.consume) {
             consume(config);
@@ -128,7 +127,9 @@ public final class Bench {
         int warmUp = latencies.length / 10;
         long[] measured = Arrays.copyOfRange(latencies, warmUp, latencies.length);
         Arrays.sort(measured);
-        System.out.printf("%nEND TO END (%d records at %d/s, long-poll consumer)%n", total, config.rate);
+        System.out.printf("loglet bench - END TO END: %,d records x %dB at %d/s, ack=%s, long-poll consumer%n",
+                total, Math.max(8, config.valueBytes), config.rate,
+                config.ackMode == Protocol.ACK_FSYNCED ? "fsynced" : "written");
         System.out.printf("  produce -> visible to consumer%n");
         System.out.printf("    p50   %8.3f ms%n", percentile(measured, 50) / 1e6);
         System.out.printf("    p99   %8.3f ms%n", percentile(measured, 99) / 1e6);

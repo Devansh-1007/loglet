@@ -272,10 +272,6 @@ public final class PartitionLog implements AutoCloseable {
         return config;
     }
 
-    public File directory() {
-        return directory;
-    }
-
     public synchronized long startOffset() {
         return segments.firstKey();
     }

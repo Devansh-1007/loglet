@@ -469,18 +469,6 @@ public final class Segment implements AutoCloseable {
         return header.limit() == HEADER_BYTES ? header.getLong(16) : -1;
     }
 
-    /**
-     * Validate this whole segment from its first byte, rebuilding the index and
-     * truncating a torn tail. Equivalent to opening with no recovery point.
-     *
-     * @return the number of bytes discarded
-     */
-    public long recover() throws IOException {
-        long before = size;
-        maxTimestampMs = -1;
-        recoverFrom(baseOffset);
-        return before - size;
-    }
 
     // ---- deletion -------------------------------------------------------
 

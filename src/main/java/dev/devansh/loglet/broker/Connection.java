@@ -60,10 +60,6 @@ final class Connection {
         this.waiting = waiting;
     }
 
-    SocketChannel channel() {
-        return channel;
-    }
-
     boolean isClosed() {
         return closed;
     }

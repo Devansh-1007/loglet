@@ -141,8 +141,4 @@ final class Response {
         deferred = null;
         return true;
     }
-
-    boolean isComplete() {
-        return deferred == null && !head.hasRemaining() && (slice == null || transferred >= slice.length());
-    }
 }

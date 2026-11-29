@@ -61,7 +61,6 @@ final class Flusher implements AutoCloseable {
     private final Thread thread;
     private final ExecutorService pool;
     private final LongAdder fsyncs = new LongAdder();
-    private final LongAdder rounds = new LongAdder();
     private volatile boolean running = true;
 
     Flusher(Supplier<Collection<PartitionLog>> logs, long tickMs, int parallelism, Runnable onFlushed,
@@ -101,10 +100,6 @@ final class Flusher implements AutoCloseable {
         return fsyncs.sum();
     }
 
-    long roundCount() {
-        return rounds.sum();
-    }
-
     private void run() {
         long nextTick = System.currentTimeMillis() + tickMs;
         while (running) {
@@ -140,7 +135,6 @@ final class Flusher implements AutoCloseable {
                 continue;
             }
             flushAll(batch);
-            rounds.increment();
             onFlushed.run();
         }
     }
