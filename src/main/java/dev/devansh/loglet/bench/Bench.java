@@ -46,6 +46,9 @@ public final class Bench {
         public int producers = 1;
         public byte ackMode = Protocol.ACK_WRITTEN;
         public boolean consume = true;
+        /** Measure produce-to-consume latency at a fixed rate instead of throughput. */
+        public boolean endToEnd = false;
+        public int rate = 1000;
     }
 
     public static void run(Config config) throws Exception {
@@ -57,10 +60,80 @@ public final class Bench {
                 config.records, config.valueBytes, config.batchSize, config.producers,
                 config.ackMode == Protocol.ACK_FSYNCED ? "fsynced" : "written");
 
+        if (config.endToEnd) {
+            endToEnd(config);
+            return;
+        }
         produce(config);
         if (config.consume) {
             consume(config);
         }
+    }
+
+    // ---- end to end -----------------------------------------------------
+
+    /**
+     * One producer sends one record at a time at a fixed rate; one consumer tails
+     * the partition with long-poll fetches. Each record carries its send time, so
+     * the consumer measures how long a record takes to become visible — the number
+     * a tailing consumer actually experiences, which throughput runs say nothing
+     * about. Producer and consumer share a clock because they share a JVM.
+     */
+    private static void endToEnd(Config config) throws Exception {
+        String topic = config.topic + "_e2e";
+        try (LogletClient admin = new LogletClient(config.host, config.port)) {
+            admin.ensureTopic(topic, 1);
+        }
+        long start;
+        try (LogletClient probe = new LogletClient(config.host, config.port)) {
+            start = probe.fetch(topic, 0, 0, 1).highWatermark();
+        }
+        int total = config.records;
+        long[] latencies = new long[total];
+        Thread consumer = new Thread(() -> {
+            try (LogletClient client = new LogletClient(config.host, config.port, 60_000)) {
+                long offset = start;
+                int seen = 0;
+                while (seen < total) {
+                    LogletClient.FetchResult result = client.fetch(topic, 0, offset, 1 << 20, 1_000);
+                    long now = System.nanoTime();
+                    for (var record : result.records()) {
+                        if (seen < total) {
+                            latencies[seen++] = now - java.nio.ByteBuffer.wrap(record.value()).getLong();
+                        }
+                    }
+                    offset = result.nextOffset(offset);
+                }
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        }, "e2e-consumer");
+        consumer.start();
+
+        long intervalNanos = 1_000_000_000L / Math.max(1, config.rate);
+        try (LogletClient producer = new LogletClient(config.host, config.port, 60_000)) {
+            byte[] value = new byte[Math.max(8, config.valueBytes)];
+            long next = System.nanoTime();
+            for (int i = 0; i < total; i++) {
+                while (System.nanoTime() < next) {
+                    Thread.onSpinWait();
+                }
+                java.nio.ByteBuffer.wrap(value).putLong(System.nanoTime());
+                producer.produce(topic, 0, List.of(new PartitionLog.KeyValue(null, value)), config.ackMode);
+                next += intervalNanos;
+            }
+        }
+        consumer.join();
+
+        int warmUp = latencies.length / 10;
+        long[] measured = Arrays.copyOfRange(latencies, warmUp, latencies.length);
+        Arrays.sort(measured);
+        System.out.printf("%nEND TO END (%d records at %d/s, long-poll consumer)%n", total, config.rate);
+        System.out.printf("  produce -> visible to consumer%n");
+        System.out.printf("    p50   %8.3f ms%n", percentile(measured, 50) / 1e6);
+        System.out.printf("    p99   %8.3f ms%n", percentile(measured, 99) / 1e6);
+        System.out.printf("    p99.9 %8.3f ms%n", percentile(measured, 99.9) / 1e6);
+        System.out.printf("    max   %8.3f ms%n", measured[measured.length - 1] / 1e6);
     }
 
     // ---- produce --------------------------------------------------------
@@ -213,6 +286,7 @@ public final class Bench {
         System.out.println("usage: loglet bench [--host H] [--port P] [--topic T] [--partitions N]");
         System.out.println("                    [--records N] [--size BYTES] [--batch N]");
         System.out.println("                    [--producers N] [--ack written|fsynced] [--no-consume]");
+        System.out.println("                    [--e2e [--rate PER_SEC]]   produce-to-consume latency");
     }
 
     /** Parse bench flags; returns null if the arguments are unusable. */
@@ -230,6 +304,8 @@ public final class Bench {
                     case "--batch": config.batchSize = Integer.parseInt(args[++i]); break;
                     case "--producers": config.producers = Integer.parseInt(args[++i]); break;
                     case "--no-consume": config.consume = false; break;
+                    case "--e2e": config.endToEnd = true; break;
+                    case "--rate": config.rate = Integer.parseInt(args[++i]); break;
                     case "--ack":
                         config.ackMode = "fsynced".equals(args[++i])
                                 ? Protocol.ACK_FSYNCED : Protocol.ACK_WRITTEN;

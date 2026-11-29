@@ -151,4 +151,28 @@ class RetentionAndFlushTest {
             assertEquals(20_000L, reopened.endOffset());
         }
     }
+
+    @Test
+    @DisplayName("under fsync=always consumers see only durable records, so they never read one a power cut could erase")
+    void alwaysHidesUndurableRecords(@TempDir File dir) throws IOException {
+        LogConfig config = new LogConfig().fsync(LogConfig.Fsync.ALWAYS);
+        try (PartitionLog log = new PartitionLog(dir, config)) {
+            log.append(filler(3, 10));
+            log.flush();
+            log.append(filler(2, 10));
+
+            PartitionLog.FetchSlice slice = log.read(0, 1 << 20);
+            assertEquals(3L, slice.highWatermark(), "the high watermark is the durable offset");
+            assertEquals(3, log.readRecords(0, 1 << 20).size(), "the two unflushed records are not served");
+            assertTrue(log.readRecords(3, 1 << 20).isEmpty());
+
+            log.flush();
+            assertEquals(5, log.readRecords(0, 1 << 20).size());
+        }
+        LogConfig batch = new LogConfig().fsync(LogConfig.Fsync.BATCH);
+        try (PartitionLog log = new PartitionLog(new File(dir, "b"), batch)) {
+            log.append(filler(2, 10));
+            assertEquals(2, log.readRecords(0, 1 << 20).size(), "other policies serve what is written");
+        }
+    }
 }

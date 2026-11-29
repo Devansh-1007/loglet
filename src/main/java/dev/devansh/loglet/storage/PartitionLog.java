@@ -58,6 +58,9 @@ public final class PartitionLog implements AutoCloseable {
     private long recordsSinceFlush;
     private long oldestUnflushedMs = -1;
     private volatile long durableOffset;
+    /** Where durableOffset falls on disk: the segment and its size at that flush. */
+    private Segment durableSegment;
+    private long durableSegmentSize;
     private volatile IOException failure;
 
     public PartitionLog(File directory, LogConfig config) throws IOException {
@@ -114,6 +117,7 @@ public final class PartitionLog implements AutoCloseable {
             segments.put(0L, active);
             nextOffset = 0L;
             durableOffset = 0L;
+            durableSegment = active;
             writeCheckpoint(0L);
             return;
         }
@@ -131,6 +135,8 @@ public final class PartitionLog implements AutoCloseable {
         // one flush now re-establishes the invariant instead of trusting it.
         flushSegments(new ArrayList<>(segments.tailMap(lowestUnverified(recoveryPoint)).values()));
         durableOffset = nextOffset;
+        durableSegment = active;
+        durableSegmentSize = active.size();
         writeCheckpoint(nextOffset);
     }
 
@@ -388,6 +394,7 @@ public final class PartitionLog implements AutoCloseable {
         synchronized (flushLock) {
             List<Segment> sealed;
             Segment current;
+            long currentSize;
             long target;
             synchronized (this) {
                 if (failure != null) {
@@ -400,6 +407,7 @@ public final class PartitionLog implements AutoCloseable {
                 sealed = new ArrayList<>(unsynced);
                 unsynced.clear();
                 current = active;
+                currentSize = active.size();
                 recordsSinceFlush = 0;
                 oldestUnflushedMs = -1;
             }
@@ -416,7 +424,11 @@ public final class PartitionLog implements AutoCloseable {
                 failure = new IOException("fsync failed; " + directory.getName() + " is read-only", e);
                 throw failure;
             }
-            durableOffset = target;
+            synchronized (this) {
+                durableOffset = target;
+                durableSegment = current;
+                durableSegmentSize = currentSize;
+            }
             writeCheckpoint(target);
             return target;
         }
@@ -445,8 +457,9 @@ public final class PartitionLog implements AutoCloseable {
         if (offset < start) {
             throw new OffsetOutOfRangeException(offset, start, nextOffset);
         }
-        if (offset >= nextOffset) {
-            return new FetchSlice(active, active.size(), 0, nextOffset, start);   // caught up
+        long visibleEnd = visibleEnd();
+        if (offset >= visibleEnd) {
+            return new FetchSlice(active, active.size(), 0, visibleEnd, start);   // caught up
         }
 
         Map.Entry<Long, Segment> entry = segments.floorEntry(offset);
@@ -459,6 +472,9 @@ public final class PartitionLog implements AutoCloseable {
             }
             segment = next.getValue();
             position = 0;
+            if (segment.baseOffset() >= visibleEnd) {
+                return new FetchSlice(active, active.size(), 0, visibleEnd, start);
+            }
         } else {
             position = segment.positionOf(offset);
         }
@@ -466,7 +482,8 @@ public final class PartitionLog implements AutoCloseable {
             throw new OffsetOutOfRangeException(offset, start, nextOffset);
         }
 
-        long available = segment.size() - position;
+        long limit = segment == durableSegment && visibleEnd == durableOffset ? durableSegmentSize : segment.size();
+        long available = limit - position;
         long length = Math.min(available, Math.max(0, maxBytes));
 
         if (length < available) {
@@ -478,7 +495,21 @@ public final class PartitionLog implements AutoCloseable {
                 }
             }
         }
-        return new FetchSlice(segment, position, (int) length, nextOffset, start);
+        return new FetchSlice(segment, position, (int) length, visibleEnd, start);
+    }
+
+    /**
+     * The end of what consumers may see. Under {@code ALWAYS} that is the durable
+     * offset, not the written one. Otherwise a consumer could read a record that a
+     * power cut then erases — and after recovery that offset is reassigned to a
+     * different record, so the consumer has processed data that, as far as the log
+     * is concerned, never existed. Kafka draws the same line with its high
+     * watermark, which is the replicated offset rather than the written one; on a
+     * single node, "safe from loss" means fsynced. The cost is visibility latency of
+     * one group-commit round, which the flusher's wakeup keeps to one fsync.
+     */
+    private long visibleEnd() {
+        return config.fsync == LogConfig.Fsync.ALWAYS ? durableOffset : nextOffset;
     }
 
     /** Convenience read that materialises records — used by tests and the CLI, not the hot path. */
