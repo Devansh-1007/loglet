@@ -107,6 +107,10 @@ finishes. A quiet partition still rolls after 7 days, so its data can expire.
 
 ## Running it
 
+`./demo.sh` walks through all of it in five minutes, one step per Enter: keyed
+produce, a consumer group resuming, a live tail, `kill -9` and recovery, and the
+group-commit benchmark. It cleans up after itself. By hand:
+
 ```bash
 mvn package
 
