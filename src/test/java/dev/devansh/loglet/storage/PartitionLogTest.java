@@ -46,10 +46,10 @@ class PartitionLogTest {
             List<Records.Record> all = log.readRecords(0, 1 << 20);
             assertEquals(5, all.size());
             for (int i = 0; i < 5; i++) {
-                assertEquals(i, all.get(i).offset);
+                assertEquals(i, all.get(i).offset());
             }
             assertArrayEquals("d".getBytes(StandardCharsets.UTF_8),
-                    log.readRecords(3, 1 << 20).get(0).value);
+                    log.readRecords(3, 1 << 20).get(0).value());
         }
     }
 
@@ -80,7 +80,7 @@ class PartitionLogTest {
             // Every offset is readable, including ones past a segment boundary.
             for (long offset = 0; offset < 40; offset++) {
                 List<Records.Record> records = log.readRecords(offset, 1 << 20);
-                assertEquals(offset, records.get(0).offset);
+                assertEquals(offset, records.get(0).offset());
             }
         }
     }
@@ -156,6 +156,22 @@ class PartitionLogTest {
             log.append(batch("a"));
             assertTrue(log.readRecords(1, 1 << 20).isEmpty(), "caught up is not an error");
             assertThrows(PartitionLog.OffsetOutOfRangeException.class, () -> log.read(-1, 1024));
+            PartitionLog.OffsetOutOfRangeException past = assertThrows(
+                    PartitionLog.OffsetOutOfRangeException.class, () -> log.read(5, 1024));
+            assertEquals(0L, past.logStartOffset);
+            assertEquals(1L, past.logEndOffset, "past the end is out of range, not caught up");
+        }
+    }
+
+    @Test
+    @DisplayName("a batch with one oversized record is rejected whole and leaves the log untouched")
+    void oversizedBatchIsAtomic(@TempDir File dir) throws IOException {
+        try (PartitionLog log = new PartitionLog(dir, new LogConfig())) {
+            List<PartitionLog.KeyValue> mixed = batch("fine");
+            mixed.add(new PartitionLog.KeyValue(null, new byte[Records.MAX_RECORD_BYTES]));
+            assertThrows(Records.RecordTooLargeException.class, () -> log.append(mixed));
+            assertEquals(0L, log.endOffset());
+            assertEquals(0L, log.append(batch("next")));
         }
     }
 }

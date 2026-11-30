@@ -4,7 +4,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.DataInputStream;
 import java.io.File;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.Socket;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -36,7 +41,7 @@ class BrokerEndToEndTest {
     }
 
     private static String text(Records.Record record) {
-        return new String(record.value, StandardCharsets.UTF_8);
+        return new String(record.value(), StandardCharsets.UTF_8);
     }
 
     @Test
@@ -49,10 +54,10 @@ class BrokerEndToEndTest {
                 assertEquals(0L, client.produce("orders", 0, batch("a", "b", "c"), Protocol.ACK_WRITTEN));
 
                 LogletClient.FetchResult result = client.fetch("orders", 0, 0, 1 << 20);
-                assertEquals(3, result.records.size());
-                assertEquals(3L, result.highWatermark);
-                assertEquals("a", text(result.records.get(0)));
-                assertEquals("c", text(result.records.get(2)));
+                assertEquals(3, result.records().size());
+                assertEquals(3L, result.highWatermark());
+                assertEquals("a", text(result.records().get(0)));
+                assertEquals("c", text(result.records().get(2)));
             }
         }
     }
@@ -67,10 +72,10 @@ class BrokerEndToEndTest {
                 client.produce("events", 0, batch("0", "1", "2", "3", "4"), Protocol.ACK_WRITTEN);
 
                 LogletClient.FetchResult result = client.fetch("events", 0, 3, 1 << 20);
-                assertEquals(2, result.records.size());
-                assertEquals(3L, result.records.get(0).offset);
+                assertEquals(2, result.records().size());
+                assertEquals(3L, result.records().get(0).offset());
 
-                assertTrue(client.fetch("events", 0, 5, 1 << 20).records.isEmpty(),
+                assertTrue(client.fetch("events", 0, 5, 1 << 20).records().isEmpty(),
                         "a caught-up consumer gets an empty batch, not an error");
             }
         }
@@ -86,9 +91,9 @@ class BrokerEndToEndTest {
                 assertEquals(0L, client.produce("multi", 0, batch("p0-a"), Protocol.ACK_WRITTEN));
                 assertEquals(0L, client.produce("multi", 2, batch("p2-a", "p2-b"), Protocol.ACK_WRITTEN));
 
-                assertEquals(1, client.fetch("multi", 0, 0, 1 << 20).records.size());
-                assertEquals(2, client.fetch("multi", 2, 0, 1 << 20).records.size());
-                assertTrue(client.fetch("multi", 1, 0, 1 << 20).records.isEmpty());
+                assertEquals(1, client.fetch("multi", 0, 0, 1 << 20).records().size());
+                assertEquals(2, client.fetch("multi", 2, 0, 1 << 20).records().size());
+                assertTrue(client.fetch("multi", 1, 0, 1 << 20).records().isEmpty());
 
                 Map<String, long[]> metadata = client.metadata();
                 assertEquals(3, metadata.get("multi").length);
@@ -118,7 +123,7 @@ class BrokerEndToEndTest {
             try (LogletClient client = new LogletClient("127.0.0.1", restarted.port())) {
                 assertEquals(2L, client.committed("group-a", "billing", 0),
                         "offsets are replayed from the internal __offsets log");
-                assertEquals(2, client.fetch("billing", 0, 0, 1 << 20).records.size());
+                assertEquals(2, client.fetch("billing", 0, 0, 1 << 20).records().size());
             }
         }
     }
@@ -139,7 +144,7 @@ class BrokerEndToEndTest {
             try (LogletClient client = new LogletClient("127.0.0.1", restarted.port())) {
                 assertEquals(2, client.metadata().get("persisted").length);
                 assertEquals("survivor",
-                        text(client.fetch("persisted", 1, 0, 1 << 20).records.get(0)));
+                        text(client.fetch("persisted", 1, 0, 1 << 20).records().get(0)));
             }
         }
     }
@@ -169,7 +174,7 @@ class BrokerEndToEndTest {
 
                 // The connection is still usable after three rejected requests.
                 client.produce("known", 0, batch("still here"), Protocol.ACK_WRITTEN);
-                assertEquals(1, client.fetch("known", 0, 0, 1 << 20).records.size());
+                assertEquals(1, client.fetch("known", 0, 0, 1 << 20).records().size());
             }
         }
     }
@@ -192,8 +197,8 @@ class BrokerEndToEndTest {
                 // ~2 MiB in one response: far more than a socket buffer, so this
                 // only passes if partial writes and transferTo resumption work.
                 LogletClient.FetchResult result = client.fetch("bulk", 0, 0, 8 << 20);
-                assertEquals(512, result.records.size());
-                assertEquals(4096, result.records.get(511).value.length);
+                assertEquals(512, result.records().size());
+                assertEquals(4096, result.records().get(511).value().length);
             }
         }
     }
@@ -210,8 +215,61 @@ class BrokerEndToEndTest {
                             LogletClient.utf8("m" + i)));
                 }
                 LogletClient.FetchResult result = client.fetch("chatty", 0, 0, 1 << 20);
-                assertEquals(200, result.records.size());
-                assertEquals("m199", text(result.records.get(199)));
+                assertEquals(200, result.records().size());
+                assertEquals("m199", text(result.records().get(199)));
+            }
+        }
+    }
+
+    /** Send raw bytes on a fresh socket, bypassing every check the real client makes. */
+    private static Socket raw(int port, byte[] bytes) throws IOException {
+        Socket socket = new Socket("127.0.0.1", port);
+        socket.setSoTimeout(5000);
+        OutputStream out = socket.getOutputStream();
+        out.write(bytes);
+        out.flush();
+        return socket;
+    }
+
+    @Test
+    @DisplayName("a produce with a null topic is answered with an error and the broker keeps serving")
+    void nullTopicDoesNotKillTheBroker(@TempDir File dir) throws Exception {
+        try (Broker broker = new Broker(dir, 0, new LogConfig())) {
+            broker.start();
+            ByteBuffer frame = ByteBuffer.allocate(4 + 2 + 4 + 2 + 4 + 1 + 4);
+            frame.putInt(frame.capacity() - 4).putShort(Protocol.API_PRODUCE).putInt(7);
+            frame.putShort((short) -1).putInt(0).put(Protocol.ACK_WRITTEN).putInt(0);
+            try (Socket socket = raw(broker.port(), frame.array())) {
+                DataInputStream in = new DataInputStream(socket.getInputStream());
+                assertEquals(6, in.readInt());
+                assertEquals(7, in.readInt());
+                assertEquals(Protocol.ERR_UNKNOWN_TOPIC, in.readShort());
+            }
+            try (LogletClient client = new LogletClient("127.0.0.1", broker.port())) {
+                client.createTopic("alive", 1);
+                assertEquals(0L, client.produceOne("alive", 0, null, LogletClient.utf8("yes")));
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("garbage on one connection closes that connection only")
+    void garbageClosesOnlyItsConnection(@TempDir File dir) throws Exception {
+        try (Broker broker = new Broker(dir, 0, new LogConfig())) {
+            broker.start();
+            try (LogletClient bystander = new LogletClient("127.0.0.1", broker.port())) {
+                bystander.createTopic("calm", 1);
+                byte[][] attacks = {
+                    {0, 0, 0, 3, 0, 2, 0},                  // too short to carry a correlation id
+                    {(byte) 0x7f, (byte) 0xff, (byte) 0xff, (byte) 0xff},  // absurd frame length
+                    {(byte) 0xff, (byte) 0xff, (byte) 0xff, (byte) 0xff},  // negative frame length
+                };
+                for (byte[] attack : attacks) {
+                    try (Socket socket = raw(broker.port(), attack)) {
+                        assertEquals(-1, socket.getInputStream().read(), "the broker hangs up");
+                    }
+                }
+                assertEquals(0L, bystander.produceOne("calm", 0, null, LogletClient.utf8("unbothered")));
             }
         }
     }

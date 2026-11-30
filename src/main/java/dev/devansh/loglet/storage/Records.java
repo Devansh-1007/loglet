@@ -52,19 +52,7 @@ public final class Records {
     public static final int MAX_RECORD_BYTES = 64 * 1024 * 1024;
 
     /** One decoded record. Immutable and dumb on purpose. */
-    public static final class Record {
-        public final long offset;
-        public final long timestampMs;
-        public final byte[] key;
-        public final byte[] value;
-
-        public Record(long offset, long timestampMs, byte[] key, byte[] value) {
-            this.offset = offset;
-            this.timestampMs = timestampMs;
-            this.key = key;
-            this.value = value;
-        }
-
+    public record Record(long offset, long timestampMs, byte[] key, byte[] value) {
         @Override
         public String toString() {
             return "Record(offset=" + offset + ", valueBytes=" + (value == null ? 0 : value.length) + ")";
@@ -77,6 +65,22 @@ public final class Records {
     }
 
     /**
+     * Reject a record that recovery would later refuse to read back. Without this
+     * check a record just over {@link #MAX_RECORD_BYTES} is written and
+     * acknowledged, and the next restart treats its length prefix as corruption
+     * and truncates it together with everything appended after it.
+     */
+    public static void checkWritable(byte[] key, byte[] value) {
+        if (value == null) {
+            throw new IllegalArgumentException("value must not be null");
+        }
+        long encoded = 4L + 4 + FIXED_BODY_BYTES + (key == null ? 0 : key.length) + value.length;
+        if (encoded - 4 > MAX_RECORD_BYTES) {
+            throw new RecordTooLargeException(encoded);
+        }
+    }
+
+    /**
      * Encode one record into {@code dst} at its current position.
      *
      * <p>The CRC is computed over the encoded body after the fact rather than
@@ -85,9 +89,7 @@ public final class Records {
      * over data that is already in L1.
      */
     public static void write(ByteBuffer dst, long offset, long timestampMs, byte[] key, byte[] value) {
-        if (value == null) {
-            throw new IllegalArgumentException("value must not be null");
-        }
+        checkWritable(key, value);
         int bodyLength = FIXED_BODY_BYTES + (key == null ? 0 : key.length) + value.length;
 
         dst.putInt(4 + bodyLength);          // length: crc + body
@@ -154,12 +156,24 @@ public final class Records {
         long offset = src.getLong();
         long timestampMs = src.getLong();
         int keyLength = src.getInt();
+        // The checksum proves these bytes are the ones that were written, not that
+        // they describe a sane record. Check the inner lengths against the outer
+        // one so a bad writer cannot turn a read into an exception or a huge array.
+        int keyBytes = Math.max(0, keyLength);
+        if (keyLength < -1 || keyBytes > bodyEnd - src.position() - 4) {
+            src.position(start);
+            throw new CorruptRecordException("key length " + keyLength + " overruns record at " + start);
+        }
         byte[] key = null;
         if (keyLength >= 0) {
             key = new byte[keyLength];
             src.get(key);
         }
         int valueLength = src.getInt();
+        if (valueLength != bodyEnd - src.position()) {
+            src.position(start);
+            throw new CorruptRecordException("value length " + valueLength + " disagrees with record at " + start);
+        }
         byte[] value = new byte[valueLength];
         src.get(value);
 
@@ -176,6 +190,15 @@ public final class Records {
                 return out;
             }
             out.add(r);
+        }
+    }
+
+    /** Thrown when a record is too big for the format to read back. */
+    public static class RecordTooLargeException extends IllegalArgumentException {
+        private static final long serialVersionUID = 1L;
+
+        public RecordTooLargeException(long bytes) {
+            super("record of " + bytes + " bytes exceeds the " + MAX_RECORD_BYTES + "-byte limit");
         }
     }
 

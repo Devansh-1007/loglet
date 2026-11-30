@@ -6,22 +6,21 @@
 
   <groupId>dev.devansh</groupId>
   <artifactId>loglet</artifactId>
-  <version>0.1.0</version>
+  <version>0.2.0</version>
   <packaging>jar</packaging>
 
   <name>loglet</name>
   <description>A durable, log-structured message broker in plain Java — no dependencies.</description>
 
   <properties>
-    <maven.compiler.source>11</maven.compiler.source>
-    <maven.compiler.target>11</maven.compiler.target>
+    <maven.compiler.release>21</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-    <junit.version>5.10.2</junit.version>
+    <junit.version>6.1.3</junit.version>
   </properties>
 
   <!--
     Deliberately zero runtime dependencies. Everything the broker needs -
-    NIO, memory-mapped files, CRC32C, FileChannel.transferTo - is in the JDK.
+    NIO, CRC32C, FileChannel.transferTo - is in the JDK.
     Test scope is the only place anything is pulled in.
   -->
   <dependencies>
@@ -34,17 +33,31 @@
   </dependencies>
 
   <build>
+    <!-- target/loglet.jar, so commands in the README do not change with the version. -->
+    <finalName>loglet</finalName>
     <plugins>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <version>3.16.0</version>
+        <configuration>
+          <release>${maven.compiler.release}</release>
+          <compilerArgs>
+            <arg>-Xlint:all</arg>
+          </compilerArgs>
+        </configuration>
+      </plugin>
+
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-surefire-plugin</artifactId>
-        <version>3.2.5</version>
+        <version>3.6.1</version>
       </plugin>
 
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-jar-plugin</artifactId>
-        <version>3.4.1</version>
+        <version>3.5.1</version>
         <configuration>
           <archive>
             <manifest>

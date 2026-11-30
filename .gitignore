@@ -6,3 +6,5 @@ bench-data/
 *.iml
 .vscode/
 *.log
+out/
+.history/
