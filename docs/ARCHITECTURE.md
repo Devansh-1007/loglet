@@ -291,7 +291,7 @@ before the log opens for writes.
 After a clean shutdown `R` is the end of every log, so startup reads a few KiB per
 segment however much data there is. After a crash the work is proportional to what
 was written since the last fsync. On the machine in the README, a 1.5 GB data
-directory opens in about 60 ms after a clean shutdown, against about 890 ms when
+directory opens in about 60 ms after a clean shutdown, against about 885 ms when
 everything is verified — the cost every start paid in 0.1.
 
 **If damage is found below the recovery point** — bit rot, or a file edited by hand

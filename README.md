@@ -72,7 +72,7 @@ to a 12-byte checkpoint file. On startup, everything below that offset is truste
 loglet checks the index's sanity and scans only from the last index entry.
 Everything above it is verified record by record. Startup therefore costs what was
 written since the last fsync, not the size of the log. A 1.5 GB data directory opens
-in **60 ms instead of 890 ms**, and the gap grows with the data. Kafka does the same
+in **60 ms instead of 885 ms**, and the gap grows with the data. Kafka does the same
 with its recovery-point checkpoint.
 
 `--fsync` picks the trade. A producer can always ask for more than the policy gives
