@@ -1,5 +1,7 @@
 # loglet
 
+![loglet: a small Kafka in plain Java. A partition drawn as two sealed segments and an active one, with the recovery point marking where fsynced records end.](docs/social-preview.png)
+
 A durable, log-structured message broker in about 4,000 lines of plain Java. It has
 no dependencies: NIO, `FileChannel.transferTo`, `CRC32C` and the page cache do all
 the work.
